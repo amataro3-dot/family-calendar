@@ -1,4 +1,4 @@
-/* カレンダー(家族用) 画面(v=8)
+/* カレンダー(家族用) 画面(v=9)
    - ログイン → 月のカレンダー。日を押すとその日の予定。＋で予定を書く
    - 登録: ホストが「家族の設定」で名前・大人/子ども・色を用意 → 家族はログイン画面の「はじめて使う人」で自分の名前を押して、自分でパスワードを決める
    - 見せる相手: 大人は「家族みんな / ほかの大人の名前(=大人だけ) / 自分だけ / えらぶ」。子どもの予定はいつも家族みんな
@@ -6,11 +6,14 @@
    - タグ(v=6〜): 一人ひとりが「バイト」「塾」などを作っておく。日を押して、その日の上のタグを押すと、すぐ予定に入る
    - iPhone から取りこむ(v=7〜): iPhone の公開カレンダーを読んで、1件ずつ見せる相手を決めて取りこむ。iPhone で変わった・消えたら知らせる
    - 祝日(v=8〜): holidays.js で計算。月のカレンダーは日曜と同じ赤、日を押したときの見出しに名前
+   - 何日もつづく予定(v=9〜): endDate(おわりの日)。はじまりからおわりまで毎日出る
+   - くり返す予定(v=9〜): repeat(day|week|month|year)・days(毎週の曜日)・until(いつまで)・skip(この日だけ消した日)
+     何日もつづく予定とくり返しは、1つの予定でいっしょには使えない
    - 子どもの画面には、大人/子ども・見せる相手のしくみを一切出さない(欄・説明・見える人・しるし)
    - 直す・消すは、書いた本人だけ。ホストは「家族の設定」で家族を用意する・パスワードをリセット・外す */
-import * as F from "./fb.js?v=8";
-import * as I from "./iphone.js?v=8";
-import { holidayName } from "./holidays.js?v=8";
+import * as F from "./fb.js?v=9";
+import * as I from "./iphone.js?v=9";
+import { holidayName } from "./holidays.js?v=9";
 
 const COLORS = ["#e8664a", "#3b82c4", "#3a9d6a", "#d4a017", "#9b59b6", "#e05a9a", "#16a3a3", "#7a8a99"];
 const WD = ["日", "月", "火", "水", "木", "金", "土"];
@@ -222,9 +225,46 @@ F.watchAuth(user => {
 
 /* ---------- カレンダー ---------- */
 function eventsOn(day) {
-  return S.events.filter(e => e.date === day).sort((a, b) =>
-    (b.allDay - a.allDay) || (a.start || "").localeCompare(b.start || "") || (a.title || "").localeCompare(b.title || ""));
+  // 何日もつづく予定の2日目から(時間が決まっていない)は、終日の予定と同じに並べる
+  const whole = e => e.allDay || (!!e.endDate && day > e.date);
+  return S.events.filter(e => occursOn(e, day)).sort((a, b) =>
+    (whole(b) - whole(a)) || (whole(a) ? 0 : (a.start || "").localeCompare(b.start || "")) || (a.title || "").localeCompare(b.title || ""));
 }
+
+/* ---------- 何日もつづく予定・くり返す予定(v=9〜) ---------- */
+const RP = { day: "毎日", week: "毎週", month: "毎月", year: "毎年" };
+const md = s => { const d = parse(s); return `${d.getMonth() + 1}/${d.getDate()}`; };
+const weekDays = e => (e.days?.length ? e.days : [parse(e.date).getDay()]).map(Number);
+/* その日に出る予定か */
+function occursOn(e, day) {
+  if (e.endDate) return day >= e.date && day <= e.endDate;
+  if (!RP[e.repeat]) return e.date === day;
+  if (day < e.date || (e.until && day > e.until) || (e.skip || []).includes(day)) return false;
+  const a = parse(e.date), b = parse(day);
+  if (e.repeat === "day") return true;
+  if (e.repeat === "week") return weekDays(e).includes(b.getDay());
+  if (e.repeat === "month") return a.getDate() === b.getDate();
+  return a.getDate() === b.getDate() && a.getMonth() === b.getMonth();   // year
+}
+/* 「毎週 火・木」など */
+function repeatLabel(e) {
+  if (!RP[e.repeat]) return "";
+  const d = parse(e.date);
+  const how = e.repeat === "week" ? "毎週 " + [...weekDays(e)].sort().map(i => WD[i]).join("・")
+    : e.repeat === "month" ? `毎月 ${d.getDate()}日`
+    : e.repeat === "year" ? `毎年 ${d.getMonth() + 1}月${d.getDate()}日` : "毎日";
+  return how;
+}
+const repeatSpan = e => `${md(e.date)}から${e.until ? md(e.until) + "まで" : ""}`;
+/* 予定の日にちと時間(予定を見る画面) */
+function whenText(e) {
+  if (e.endDate) return e.allDay ? `${dayLabel(e.date)} 〜 ${dayLabel(e.endDate)}(終日)`
+    : `${dayLabel(e.date)} ${e.start || ""} 〜 ${dayLabel(e.endDate)} ${e.end || ""}`.trim();
+  if (RP[e.repeat]) return `🔁 ${repeatLabel(e)} ${timeLabel(e)}(${repeatSpan(e)})`;
+  return `${dayLabel(e.date)} ${timeLabel(e)}`;
+}
+/* 一覧の小さい字(何日もつづく・くり返し) */
+const spanNote = e => e.endDate ? `${md(e.date)}〜${md(e.endDate)}` : RP[e.repeat] ? "🔁 " + repeatLabel(e) : "";
 const colorOf = mid => mem(mid)?.color || "#aaa";
 const nameOf = mid => mem(mid)?.name || "(いない人)";
 
@@ -245,7 +285,16 @@ function viewersFor(vis, picks) {
   else v = [S.me.mid, ...(picks || []).filter(id => mem(id))];
   return [...new Set([S.me.mid, ...v])];
 }
-const timeLabel = e => e.allDay ? "終日" : (e.start || "") + (e.end ? "〜" + e.end : "");
+/* 時間。day をつけると、何日もつづく予定は「10:00〜」「つづき」「〜15:00」 */
+function timeLabel(e, day) {
+  if (e.allDay) return "終日";
+  if (e.endDate && day) {
+    if (day === e.date) return (e.start || "") + "〜";
+    if (day === e.endDate) return "〜" + (e.end || "");
+    if (day > e.date && day < e.endDate) return "つづき";
+  }
+  return (e.start || "") + (e.end ? "〜" + e.end : "");
+}
 
 function render() {
   if (!S.me || !S.fam) return;
@@ -277,9 +326,9 @@ function render() {
  <h2>${dayLabel(S.sel)}${holidayName(S.sel) ? ` <span class="hol">${holidayName(S.sel)}</span>` : ""}</h2>
  <div class="tags">${S.tags.map((t, i) => `<button class="tag" data-tag="${i}">🏷 ${esc(t.name)}${t.allDay ? "" : `<small>${esc(t.start)}${t.end ? "〜" + esc(t.end) : ""}</small>`}</button>`).join("")}<button class="tag new" id="tagset">${S.tags.length ? "＋" : "🏷 タグを作る"}</button></div>
  ${list.length ? `<ul class="evs">${list.map(e => `<li data-id="${e.id}" style="--c:${colorOf(e.author)}">
-  <span class="t">${esc(timeLabel(e))}</span>
+  <span class="t">${esc(timeLabel(e, S.sel))}</span>
   <span class="ti">${esc(e.title)}</span>
-  <span class="by">${esc(nameOf(e.author))}${visLabel(e) ? ` <em>${esc(visLabel(e))}</em>` : ""}</span>
+  <span class="by">${esc(nameOf(e.author))}${spanNote(e) ? "・" + esc(spanNote(e)) : ""}${visLabel(e) ? ` <em>${esc(visLabel(e))}</em>` : ""}</span>
  </li>`).join("")}</ul>` : `<p class="empty">予定はありません</p>`}
 </section>
 <button class="fab" id="add" aria-label="予定を書く">＋</button>`;
@@ -294,7 +343,7 @@ function render() {
   };
   document.querySelectorAll(".evs li").forEach(li => li.onclick = () => {
     const ev = S.events.find(x => x.id === li.dataset.id); if (!ev) return;
-    ev.author === S.me.mid ? editEvent(ev) : showEvent(ev);
+    ev.author !== S.me.mid ? showEvent(ev) : RP[ev.repeat] ? repeatMenu(ev, S.sel) : editEvent(ev);
   });
   $("add").onclick = () => editEvent(null);
   $("who").onclick = showMenu;
@@ -317,24 +366,60 @@ function swipe(el) {
 /* ---------- 予定を見る(ほかの人の予定) ---------- */
 function showEvent(e) {
   openSheet(`<h3><i class="dot" style="background:${colorOf(e.author)}"></i>${esc(e.title)}</h3>
-<p class="meta">${esc(dayLabel(e.date))} ${esc(timeLabel(e))}</p>
+<p class="meta">${esc(whenText(e))}</p>
 ${e.memo ? `<p class="memo">${esc(e.memo)}</p>` : ""}
 <p class="meta">書いた人: ${esc(nameOf(e.author))}${isChild() ? "" : `<br>見える人: ${esc(e.vis === "all" ? "家族みんな" : visLabel(e).replace(/^👀 /, ""))}`}</p>
 <p class="small">予定を直せるのは、書いた人だけです。</p>
 <div class="btns"><button class="sub" id="x">閉じる</button></div>`, () => { $("x").onclick = () => closeSheet(); });
 }
 
+/* くり返す予定を押したとき(自分の予定) */
+function repeatMenu(e, day) {
+  openSheet(`<h3><i class="dot" style="background:${colorOf(e.author)}"></i>${esc(e.title)}</h3>
+<p class="meta">${esc(dayLabel(day))} ${esc(timeLabel(e))}<br>🔁 ${esc(repeatLabel(e))}(${esc(repeatSpan(e))})</p>
+${e.memo ? `<p class="memo">${esc(e.memo)}</p>` : ""}
+<div class="menu">
+<button class="sub" id="r1">この日だけ消す</button>
+<button class="sub" id="r2">全部直す</button>
+<button class="del" id="r3">全部消す</button>
+<button class="sub" id="rx">やめる</button>
+</div>
+<p class="err" id="re"></p>`, () => {
+    $("rx").onclick = () => closeSheet();
+    $("r2").onclick = () => editEvent(e);
+    $("r1").onclick = async () => {
+      if (!confirm(`${dayLabel(day)}の「${e.title}」だけ消しますか？\n(ほかの日はそのままです)`)) return;
+      const skip = [...new Set([...(e.skip || []), day])].sort().slice(-300);
+      try { await F.saveEvent(e.id, { skip }); closeSheet(); toast("この日だけ消しました"); } catch (x) { $("re").textContent = errMsg(x); }
+    };
+    $("r3").onclick = async () => {
+      if (!confirm(`「${e.title}」を全部消しますか？\n(くり返しの日が全部なくなります)`)) return;
+      try { await F.removeEvent(e.id); closeSheet(); toast("消しました"); } catch (x) { $("re").textContent = errMsg(x); }
+    };
+  });
+}
+
 /* ---------- 予定を書く・直す ---------- */
 function editEvent(e) {
   const child = isChild();
-  const v = e || { title: "", date: S.sel, allDay: false, start: "", end: "", memo: "", vis: "all", viewers: [] };
+  const v = { title: "", date: S.sel, allDay: false, start: "", end: "", memo: "", vis: "all", viewers: [], endDate: "", repeat: "", days: [], until: "", skip: [], ...(e || {}) };
+  const rp = RP[v.repeat] ? v.repeat : "";
+  const wdays = rp === "week" ? weekDays(v) : [parse(v.date).getDay()];
   const others = Object.entries(members()).filter(([id]) => id !== S.me.mid);
   openSheet(`<h3>${e ? "予定を直す" : "予定を書く"}</h3>
 <form id="ef">
 <label>タイトル<input id="et" maxlength="100" required value="${esc(v.title)}"></label>
-<label>日にち<input id="ed" type="date" required value="${esc(v.date)}"></label>
+<div class="row"><label>日にち<input id="ed" type="date" required value="${esc(v.date)}"></label><label id="edl" ${v.endDate ? "" : "hidden"}>おわりの日<input id="ed2" type="date" value="${esc(v.endDate)}"></label></div>
+<label class="chk"><input type="checkbox" id="emd" ${v.endDate ? "checked" : ""}> 何日もつづく</label>
 <label class="chk"><input type="checkbox" id="ea" ${v.allDay ? "checked" : ""}> 終日</label>
-<div class="row" id="etime"><label>はじまり<input id="es" type="time" step="300" value="${esc(v.start)}"></label><label>おわり<input id="ee" type="time" step="300" value="${esc(v.end)}"></label></div>
+<div class="row" id="etime"><label><span id="esl">はじまり</span><input id="es" type="time" step="300" value="${esc(v.start)}"></label><label><span id="eel">おわり</span><input id="ee" type="time" step="300" value="${esc(v.end)}"></label></div>
+<label>くり返し<select id="er">${[["", "しない"], ["day", "毎日"], ["week", "毎週"], ["month", "毎月(同じ日)"], ["year", "毎年"]].map(([k, t]) => `<option value="${k}" ${k === rp ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+<div id="erb" ${rp ? "" : "hidden"}>
+<div class="wd" id="ewd" ${rp === "week" ? "" : "hidden"}>${WD.map((w, i) => `<label><input type="checkbox" value="${i}" ${wdays.includes(i) ? "checked" : ""}><span class="${i === 0 ? "sun" : i === 6 ? "sat" : ""}">${w}</span></label>`).join("")}</div>
+<label class="chk"><input type="checkbox" id="eu" ${v.until ? "checked" : ""}> いつまでか決める</label>
+<label id="eul" ${v.until ? "" : "hidden"}>いつまで<input id="eu2" type="date" value="${esc(v.until)}"></label>
+</div>
+<p class="small" id="erh"></p>
 <label>メモ<textarea id="em" maxlength="1000" rows="3">${esc(v.memo)}</textarea></label>
 ${child ? "" : `<div class="lbl">見せる相手</div>
 <div class="seg" id="ev">${Object.entries(VIS).map(([k, t]) => `<button type="button" data-v="${k}" class="${v.vis === k ? "on" : ""}">${esc(k === "adults" ? adultsLabel() : t)}</button>`).join("")}</div>
@@ -346,7 +431,18 @@ ${child ? "" : `<div class="lbl">見せる相手</div>
     let vis = child ? "all" : v.vis;
     const hint = () => { if ($("evh")) $("evh").textContent = { all: "家族みんなに見えます", adults: adultsLabel() + "とあなたに見えます", self: "あなただけに見えます", pick: "チェックした人とあなたに見えます" }[vis]; };
     const timeOn = () => { $("etime").hidden = $("ea").checked; };
-    $("ea").onchange = timeOn; timeOn(); hint();
+    // 何日もつづく ⇔ くり返し は、どちらか1つだけ
+    const spanOn = () => {
+      const multi = $("emd").checked, rep = $("er").value;
+      $("edl").hidden = !multi;
+      if (multi && !$("ed2").value) { const d = parse($("ed").value || S.sel); d.setDate(d.getDate() + 1); $("ed2").value = ymd(d); }
+      $("er").disabled = multi; $("emd").disabled = !!rep;
+      $("erb").hidden = !rep; $("ewd").hidden = rep !== "week"; $("eul").hidden = !$("eu").checked;
+      $("esl").textContent = multi ? "はじまり(1日目)" : "はじまり"; $("eel").textContent = multi ? "おわり(最後の日)" : "おわり";
+      $("erh").textContent = multi ? "何日もつづく予定は、くり返せません" : rep ? "くり返す予定は、何日もつづく予定にできません" : "";
+    };
+    $("emd").onchange = spanOn; $("er").onchange = spanOn; $("eu").onchange = spanOn;
+    $("ea").onchange = timeOn; timeOn(); spanOn(); hint();
     if (!child) $("ev").onclick = ev => {
       const b = ev.target.closest("[data-v]"); if (!b) return;
       vis = b.dataset.v;
@@ -355,7 +451,7 @@ ${child ? "" : `<div class="lbl">見せる相手</div>
     };
     $("ec").onclick = () => closeSheet();
     if (e) $("edel").onclick = async () => {
-      if (!confirm("この予定を消しますか？")) return;
+      if (!confirm(RP[e.repeat] ? "くり返しの予定を全部消しますか？" : "この予定を消しますか？")) return;
       try { await F.removeEvent(e.id); closeSheet(); toast("消しました"); } catch (x) { $("ex").textContent = errMsg(x); }
     };
     $("ef").onsubmit = async ev => {
@@ -365,8 +461,19 @@ ${child ? "" : `<div class="lbl">見せる相手</div>
       const allDay = $("ea").checked;
       const start = allDay ? "" : $("es").value, end = allDay ? "" : $("ee").value;
       if (!allDay && !start) { $("ex").textContent = "はじまりの時間を入れてください(時間がなければ「終日」)"; return; }
-      if (end && start && end < start) { $("ex").textContent = "おわりの時間が、はじまりより前です"; return; }
-      const data = { title: $("et").value.trim(), date: $("ed").value, allDay, start, end, memo: $("em").value.trim(), author: S.me.mid, vis, viewers };
+      const date = $("ed").value;
+      const endDate = $("emd").checked ? $("ed2").value : "";
+      if ($("emd").checked && !endDate) { $("ex").textContent = "おわりの日を入れてください"; return; }
+      if (endDate && endDate <= date) { $("ex").textContent = "おわりの日は、日にちより後にしてください(1日だけなら「何日もつづく」を外す)"; return; }
+      if (!endDate && end && start && end < start) { $("ex").textContent = "おわりの時間が、はじまりより前です"; return; }
+      const repeat = endDate ? "" : $("er").value;
+      const days = repeat === "week" ? [...$("ewd").querySelectorAll("input:checked")].map(x => +x.value) : [];
+      if (repeat === "week" && !days.length) { $("ex").textContent = "くり返す曜日をえらんでください"; return; }
+      const until = repeat && $("eu").checked ? $("eu2").value : "";
+      if (repeat && $("eu").checked && !until) { $("ex").textContent = "いつまでかを入れてください(ずっとなら「いつまでか決める」を外す)"; return; }
+      if (until && until < date) { $("ex").textContent = "「いつまで」が、日にちより前です"; return; }
+      const skip = repeat && RP[v.repeat] ? (v.skip || []).filter(d => d >= date) : [];
+      const data = { title: $("et").value.trim(), date, allDay, start, end, memo: $("em").value.trim(), author: S.me.mid, vis, viewers, endDate, repeat, days, until, skip };
       if (!data.title) { $("ex").textContent = "タイトルを入れてください"; return; }
       $("eok").disabled = true;
       try {
@@ -568,7 +675,8 @@ async function showIphone(reuse) {
     ? [["", "—"], ["all", "取りこむ"], ["skip", "取りこまない"]]
     : [["", "—"], ["self", "自分だけ"], ["adults", adultsLabel()], ["all", "家族みんな"], ["skip", "取りこまない"]];
   const sel = (name, list, v = "") => `<select data-k="${name}">${list.map(([k, t]) => `<option value="${k}" ${k === v ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
-  const when = x => `${shortDay(x.date)} ${x.allDay ? "終日" : x.start + (x.end ? "〜" + x.end : "")}`;
+  const when = x => x.endDate ? `${shortDay(x.date)}${x.allDay ? "" : " " + x.start}〜${shortDay(x.endDate)}${x.allDay ? " 終日" : " " + (x.end || "")}`
+    : `${shortDay(x.date)} ${x.allDay ? "終日" : x.start + (x.end ? "〜" + x.end : "")}`;
   let html = `<h3>📱 iPhone から取りこむ</h3>
 <p class="small">${esc(dayLabel(rg.fromKey))}から${esc(dayLabel(rg.toKey))}までの予定です。${child ? "" : "1つずつ、見せる相手をえらんでください。"}「—」のものは、次にまた出ます。</p>`;
   html += feeds.filter(f => f.err).map(f => `<p class="err">${esc(f.name)}: ${esc(f.err)}</p>`).join("");
@@ -584,7 +692,7 @@ async function showIphone(reuse) {
     let last = "";
     fresh.forEach((x, i) => {
       if (x.date !== last) { last = x.date; html += `<li class="dh">${esc(dayLabel(x.date))}</li>`; }
-      html += `<li><div class="it"><b>${esc(x.title)}</b><small>${esc(x.allDay ? "終日" : x.start + (x.end ? "〜" + x.end : ""))}${many ? "・" + esc(x.feed.name) : ""}${x.memo ? "・" + esc(x.memo.split("\n")[0]) : ""}</small></div>${sel("f" + i, opts)}</li>`;
+      html += `<li><div class="it"><b>${esc(x.title)}</b><small>${esc(x.endDate ? (x.allDay ? "終日〜" + shortDay(x.endDate) : `${x.start}〜${shortDay(x.endDate)} ${x.end || ""}`.trim()) : x.allDay ? "終日" : x.start + (x.end ? "〜" + x.end : ""))}${many ? "・" + esc(x.feed.name) : ""}${x.memo ? "・" + esc(x.memo.split("\n")[0]) : ""}</small></div>${sel("f" + i, opts)}</li>`;
     });
     html += `</ul>`;
   }
@@ -613,14 +721,14 @@ ${fresh.length || changed.length || gone.length ? `<div class="btns stick"><butt
         const rec = { f: x.feed.id, e: "", s: x.sig, d: x.date };
         if (v === "skip") { base[x.h] = rec; return; }
         const id = F.newEventId(), vis = child ? "all" : v;
-        const ev = { title: x.title, date: x.date, allDay: x.allDay, start: x.start, end: x.end, memo: x.memo, author: S.me.mid, vis, viewers: viewersFor(vis, []) };
+        const ev = { title: x.title, date: x.date, allDay: x.allDay, start: x.start, end: x.end, endDate: x.endDate || "", memo: x.memo, author: S.me.mid, vis, viewers: viewersFor(vis, []) };
         ops.push({ add: [id, ev], rec: [x.h, { ...rec, e: id }] }); nAdd++;
       });
       changed.forEach((x, i) => {
         const v = val("c" + i); if (!v) return;
         const rec = { ...S.ical.done[x.h], s: x.sig, d: x.date };
         if (v === "keep") { base[x.h] = rec; return; }
-        ops.push({ set: [x.eid, { title: x.title, date: x.date, allDay: x.allDay, start: x.start, end: x.end }], rec: [x.h, rec] }); nFix++;
+        ops.push({ set: [x.eid, { title: x.title, date: x.date, allDay: x.allDay, start: x.start, end: x.end, endDate: x.endDate || "" }], rec: [x.h, rec] }); nFix++;
       });
       gone.forEach((x, i) => {
         const v = val("g" + i); if (!v) return;

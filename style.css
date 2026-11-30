@@ -72,6 +72,14 @@ a{color:var(--ac)}
 .row{display:flex;gap:10px}.row>label{flex:1}.row[hidden]{display:none}
 .chk{display:flex;align-items:center;gap:8px;color:var(--tx);font-size:15px}
 .chk input{width:20px;height:20px;margin:0}
+label select{display:block;margin-top:4px;max-width:none;width:100%;padding:10px 12px;font-size:16px}
+label[hidden],#erb[hidden],.wd[hidden]{display:none}
+/* くり返す曜日(v=9〜) */
+.wd{display:flex;gap:4px;margin:4px 0}
+.wd label{flex:1;margin:0}
+.wd input{display:none}
+.wd span{display:block;text-align:center;padding:8px 0;border-radius:10px;background:#fff;border:1px solid var(--bd);font-size:15px}
+.wd input:checked+span{background:var(--ac);border-color:var(--ac);color:#fff!important}
 .seg{display:flex;gap:4px;background:#efebe4;border-radius:12px;padding:4px}
 .seg button{flex:1;padding:8px 2px;font-size:14px;background:transparent}
 .seg button.on{background:#fff;color:var(--ac);font-weight:700;box-shadow:0 1px 3px #0002}

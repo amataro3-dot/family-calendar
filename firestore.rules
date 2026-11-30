@@ -1,5 +1,5 @@
 rules_version = '2';
-// カレンダー(家族用)のルール v=7(Firebase → Firestore Database → ルール に貼って「公開」)
+// カレンダー(家族用)のルール v=9(Firebase → Firestore Database → ルール に貼って「公開」)
 // - config/family: 家族の名前・大人/子ども・色。メンバーだけ読める。最初の1回だけ、作った人がホストになる
 // - config/public: { ready }。家族がもうあるか。だれでも読める
 // - users/{uid}:   ログインした人 → 家族の番号(mid)。自分のだけ読める
@@ -12,6 +12,8 @@ rules_version = '2';
 // - ical/{mid}:    iPhone から取りこむ(v=7〜)。公開カレンダーのリンクと、取りこんだ記録。本人だけ読み書き
 // - events/{id}:   予定。viewers(見せる人の番号)に自分がいる予定だけ読める。直す・消すは書いた本人だけ
 //                  子どもの予定は、家族全員に見せないと書けない
+//                  v=9〜: endDate(何日もつづく)・repeat/days/until/skip(くり返す)を足した。前の予定(これらがない)もそのまま使える
+//                  何日もつづく予定とくり返しは、いっしょに使えない
 service cloud.firestore {
   match /databases/{db}/documents {
     function signedIn() { return request.auth != null; }
@@ -110,7 +112,8 @@ service cloud.firestore {
 
     match /events/{id} {
       function valid(d) {
-        return d.keys().hasOnly(['title', 'date', 'allDay', 'start', 'end', 'memo', 'author', 'vis', 'viewers', 'createdAt', 'updatedAt'])
+        return d.keys().hasOnly(['title', 'date', 'allDay', 'start', 'end', 'memo', 'author', 'vis', 'viewers', 'createdAt', 'updatedAt',
+                                 'endDate', 'repeat', 'days', 'until', 'skip'])
           && d.title is string && d.title.size() > 0 && d.title.size() <= 100
           && d.date is string && d.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
           && d.allDay is bool
@@ -118,6 +121,16 @@ service cloud.firestore {
           && d.end is string && d.end.size() <= 5
           && d.memo is string && d.memo.size() <= 1000
           && d.vis in ['all', 'adults', 'self', 'pick']
+          // 何日もつづく(v=9〜): おわりの日は、日にちより後
+          && d.get('endDate', '') is string
+          && (d.get('endDate', '') == '' || (d.get('endDate', '').matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') && d.get('endDate', '') > d.date))
+          // くり返す(v=9〜)
+          && d.get('repeat', '') in ['', 'day', 'week', 'month', 'year']
+          && d.get('days', []) is list && d.get('days', []).size() <= 7
+          && d.get('until', '') is string
+          && (d.get('until', '') == '' || d.get('until', '').matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))
+          && d.get('skip', []) is list && d.get('skip', []).size() <= 300
+          && (d.get('endDate', '') == '' || d.get('repeat', '') == '')
           && d.viewers is list && d.viewers.size() >= 1 && d.viewers.size() <= 20
           && d.author == me().mid
           && me().mid in d.viewers

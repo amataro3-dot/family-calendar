@@ -2,6 +2,7 @@
    - iPhone の「公開カレンダー」のリンク(webcal://p00-caldav.icloud.com/published/...)を読む
    - ブラウザからは iCloud を直接読めない(CORS)ので、中継役の Cloudflare Worker(family-ical.amataro3.workers.dev)を通す
    - 読むのは、きょうから2か月先まで。くり返す予定は1回ずつに分ける
+   - 何日もつづく予定は、おわりの日(endDate)を入れる(v=9〜。前はメモに「〜○日まで」)
    - ics を読むのは ical.js(外のライブラリ。使うときだけ読みこむ) */
 export const PROXY = "https://family-ical.amataro3.workers.dev/?u=";
 const ICAL_URL = "https://cdn.jsdelivr.net/npm/ical.js@2.2.1/dist/ical.min.js";
@@ -10,7 +11,7 @@ export const RANGE_MONTHS = 2;
 const pad = n => String(n).padStart(2, "0");
 const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const hm = d => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-const md = s => { const [, m, d] = s.split("-").map(Number); return `${m}月${d}日`; };
+const addDays = (s, n) => { const [y, m, d] = s.split("-").map(Number); return ymd(new Date(y, m - 1, d + n)); };
 
 /* 使えるリンクか(iCloud の公開カレンダー。Google カレンダーの ics も読める) */
 export function cleanUrl(raw) {
@@ -48,27 +49,32 @@ function toLocal(ICAL, t) {
   return { date: ymd(d), time: hm(d) };
 }
 
-/* 1回分の予定 → カレンダーの形 { key, title, date, allDay, start, end, memo, sig } */
+/* 1回分の予定 → カレンダーの形 { key, title, date, allDay, start, end, endDate, memo, sig } */
 function shape(ICAL, item, s, e, rid) {
   const a = toLocal(ICAL, s);
   const allDay = !!s.isDate;
-  let end = "", note = "";
+  let end = "", endDate = "";
   if (allDay) {
-    // 終日の終わりは「次の日」で書かれる。2日以上なら、メモに「〜○日まで」
-    if (e) { const last = e.clone(); last.adjust(-1, 0, 0, 0); const b = toLocal(ICAL, last); if (b.date > a.date) note = `${md(b.date)}まで`; }
+    // 終日の終わりは「次の日」で書かれる。2日以上なら、おわりの日に
+    if (e) { const last = e.clone(); last.adjust(-1, 0, 0, 0); const b = toLocal(ICAL, last); if (b.date > a.date) endDate = b.date; }
   } else if (e) {
     const b = toLocal(ICAL, e);
     if (b.date === a.date) end = b.time > a.time ? b.time : "";
-    else note = `${md(b.date)} ${b.time}まで`;
+    else if (b.time === "00:00") {
+      // 夜中の0時ちょうどに終わる予定は、前の日まで
+      const last = addDays(b.date, -1);
+      if (last > a.date) endDate = last;
+    } else { endDate = b.date; end = b.time; }
   }
   const title = (item.summary || "").trim().slice(0, 100) || "(タイトルなし)";
-  const memo = [note && "〜" + note, item.location && "場所: " + item.location, (item.description || "").trim()].filter(Boolean).join("\n").slice(0, 1000);
-  const v = { title, date: a.date, allDay, start: allDay ? "" : a.time, end, memo };
+  const memo = [item.location && "場所: " + item.location, (item.description || "").trim()].filter(Boolean).join("\n").slice(0, 1000);
+  const v = { title, date: a.date, allDay, start: allDay ? "" : a.time, end, endDate, memo };
   return { key: (item.uid || title + a.date) + (rid ? "|" + rid : ""), ...v, sig: sigOf(v) };
 }
 
 /* 変わったかどうかを見るための「しるし」(タイトル・日にち・時間) */
-export const sigOf = v => [v.date, v.allDay ? 1 : 0, v.start || "", v.end || "", v.title].join("|");
+//  (おわりの日がないときは、v=8 までと同じしるし)
+export const sigOf = v => [v.date, v.allDay ? 1 : 0, v.start || "", v.end || "", v.title].join("|") + (v.endDate ? "|" + v.endDate : "");
 
 /* ics の文字 → 範囲の中の予定(1回ずつ) */
 export function parseIcs(ICAL, text, rg = range()) {
