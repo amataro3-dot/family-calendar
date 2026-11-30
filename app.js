@@ -1,12 +1,14 @@
-/* カレンダー(家族用) 画面(v=6)
+/* カレンダー(家族用) 画面(v=7)
    - ログイン → 月のカレンダー。日を押すとその日の予定。＋で予定を書く
    - 登録: ホストが「家族の設定」で名前・大人/子ども・色を用意 → 家族はログイン画面の「はじめて使う人」で自分の名前を押して、自分でパスワードを決める
    - 見せる相手: 大人は「家族みんな / ほかの大人の名前(=大人だけ) / 自分だけ / えらぶ」。子どもの予定はいつも家族みんな
      (v=5〜: 「大人だけ」と書かず、ほかの大人の名前を出す。えみの画面は「みつる」、みつるの画面は「えみ」)
    - タグ(v=6〜): 一人ひとりが「バイト」「塾」などを作っておく。日を押して、その日の上のタグを押すと、すぐ予定に入る
+   - iPhone から取りこむ(v=7〜): iPhone の公開カレンダーを読んで、1件ずつ見せる相手を決めて取りこむ。iPhone で変わった・消えたら知らせる
    - 子どもの画面には、大人/子ども・見せる相手のしくみを一切出さない(欄・説明・見える人・しるし)
    - 直す・消すは、書いた本人だけ。ホストは「家族の設定」で家族を用意する・パスワードをリセット・外す */
-import * as F from "./fb.js?v=6";
+import * as F from "./fb.js?v=7";
+import * as I from "./iphone.js?v=7";
 
 const COLORS = ["#e8664a", "#3b82c4", "#3a9d6a", "#d4a017", "#9b59b6", "#e05a9a", "#16a3a3", "#7a8a99"];
 const WD = ["日", "月", "火", "水", "木", "金", "土"];
@@ -29,6 +31,7 @@ const S = {
   stop: [],        // 見張りを止める関数
   open: new Set(), // まだ登録していない人(家族の設定で使う)
   tags: [],        // 自分のタグ
+  ical: { feeds: [], done: {} },   // iPhone から取りこむ(本人だけ)
 };
 const members = () => S.fam?.members || {};
 const mem = mid => members()[mid];
@@ -55,6 +58,8 @@ function errMsg(e) {
   if (/setup-failed/.test(c)) return "設定できませんでした。もう家族の設定がされているか、Firebase にルールがまだ貼られていません(" + c.replace("setup-failed:", "") + ")";
   if (/same-name/.test(c)) return "同じ名前の人がもういます";
   if (/permission/.test(c)) return "この操作はできません";
+  if (/ical-fetch:404/.test(c)) return "カレンダーが見つかりません。iPhone で「公開カレンダー」がオンになっているか見てください";
+  if (/ical-fetch|ical-bad|Failed to fetch|Load failed|NetworkError/.test(c)) return "iPhone のカレンダーが読めませんでした。電波のいい所で、もう一度やってみてください";
   return "うまくいきませんでした(" + c + ")";
 }
 
@@ -203,6 +208,7 @@ async function start(user) {
   S.stop.push(F.watchEvents(S.me.mid, list => { S.events = list; render(); }, onErr));
   S.stop.push(F.watchOpen(list => { S.open = new Set(list.map(o => o.mid)); }));
   S.stop.push(F.watchTags(S.me.mid, list => { S.tags = list; render(); }));
+  S.stop.push(F.watchIcal(S.me.mid, d => { S.ical = d; }));
 }
 
 let setupBusy = false;
@@ -376,12 +382,14 @@ function showMenu() {
 <div class="menu">
 ${isHost() ? `<button class="sub" id="mf">👪 家族の設定</button>` : ""}
 <button class="sub" id="mt">🏷 タグ</button>
+<button class="sub" id="mi">📱 iPhone から取りこむ</button>
 <button class="sub" id="mc">🎨 自分の色をかえる</button>
 <button class="sub" id="mo">ログアウト</button>
 <button class="sub" id="mx">閉じる</button>
 </div>`, () => {
     if (isHost()) $("mf").onclick = showFamily;
     $("mt").onclick = showTags;
+    $("mi").onclick = () => showIphone();
     $("mc").onclick = () => openSheet(`<h3>自分の色</h3>${colorPick("mc2", m.color)}<p class="err" id="ce"></p><div class="btns"><button class="sub" id="cx">やめる</button><button class="main" id="cok">決める</button></div>`, () => {
       $("cx").onclick = () => closeSheet();
       $("cok").onclick = async () => {
@@ -518,6 +526,158 @@ ${child ? "" : `<div class="lbl">見せる相手</div>
       $("gok").disabled = true;
       try { await F.saveTags(S.me.mid, list); toast("保存しました"); setTimeout(showTags, 200); }
       catch (x) { $("gx").textContent = errMsg(x); $("gok").disabled = false; }
+    };
+  });
+}
+
+/* ---------- iPhone から取りこむ(v=7〜) ---------- */
+const feedCache = new Map();   // カレンダーごとに読んだ予定 { items, err }(この画面を開いているあいだ使う)
+const shortDay = s => { const d = parse(s); return `${d.getMonth() + 1}/${d.getDate()}(${WD[d.getDay()]})`; };
+
+/* 取りこむ画面。reuse = さっき読んだものを使う(取りこんだあと) */
+async function showIphone(reuse) {
+  if (!S.ical.feeds.length) { showFeeds(); return; }
+  const rg = I.range();
+  openSheet(`<h3>📱 iPhone から取りこむ</h3><p class="loading-s">iPhone のカレンダーを読んでいます…</p>
+<div class="btns"><button class="sub" id="ix">閉じる</button></div>`, () => { $("ix").onclick = () => closeSheet(); });
+  const sheetNow = $("sheet").firstElementChild;
+  let ICAL = null, libErr = null;
+  try { ICAL = await I.loadIcal(); } catch (e) { libErr = e; }
+  const feeds = await Promise.all(S.ical.feeds.map(async f => {
+    if (reuse && feedCache.has(f.id)) return { ...f, ...feedCache.get(f.id) };
+    let r;
+    if (libErr) r = { items: null, err: errMsg(libErr) };
+    else {
+      try { r = { items: I.parseIcs(ICAL, await I.fetchIcs(f.url), rg), err: "" }; }
+      catch (e) { console.warn(e); r = { items: null, err: errMsg(e) }; }
+    }
+    feedCache.set(f.id, r);
+    return { ...f, ...r };
+  }));
+  if ($("sheet").firstElementChild !== sheetNow) return;   // 待っているあいだに閉じた
+  const mine = new Set(S.events.filter(e => e.author === S.me.mid).map(e => e.id));
+  const { fresh, changed, gone } = await I.sortOut(feeds, S.ical.done, mine, rg);
+  const child = isChild();
+  const many = feeds.length > 1;
+  const evOf = id => S.events.find(e => e.id === id);
+  // 見せる相手のえらびかた(子どもは「取りこむ」だけ)
+  const opts = child
+    ? [["", "—"], ["all", "取りこむ"], ["skip", "取りこまない"]]
+    : [["", "—"], ["self", "自分だけ"], ["adults", adultsLabel()], ["all", "家族みんな"], ["skip", "取りこまない"]];
+  const sel = (name, list, v = "") => `<select data-k="${name}">${list.map(([k, t]) => `<option value="${k}" ${k === v ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
+  const when = x => `${shortDay(x.date)} ${x.allDay ? "終日" : x.start + (x.end ? "〜" + x.end : "")}`;
+  let html = `<h3>📱 iPhone から取りこむ</h3>
+<p class="small">${esc(dayLabel(rg.fromKey))}から${esc(dayLabel(rg.toKey))}までの予定です。${child ? "" : "1つずつ、見せる相手をえらんでください。"}「—」のものは、次にまた出ます。</p>`;
+  html += feeds.filter(f => f.err).map(f => `<p class="err">${esc(f.name)}: ${esc(f.err)}</p>`).join("");
+  if (changed.length || gone.length) {
+    html += `<div class="lbl">⚠ iPhone で変わった予定</div><ul class="imp">`;
+    html += changed.map((x, i) => { const o = evOf(x.eid); return `<li><div class="it"><b>${esc(x.title)}</b>
+<small>${o ? `<s>${esc(when(o))}${o.title !== x.title ? " " + esc(o.title) : ""}</s> → ` : ""}${esc(when(x))}</small></div>${sel("c" + i, [["", "あとで"], ["fix", "直す"], ["keep", "そのまま"]])}</li>`; }).join("");
+    html += gone.map((x, i) => { const o = evOf(x.eid); return `<li><div class="it"><b>${esc(o?.title || "")}</b><small>${o ? esc(when(o)) + "・" : ""}iPhone で消えました</small></div>${sel("g" + i, [["", "あとで"], ["del", "消す"], ["keep", "そのまま"]])}</li>`; }).join("");
+    html += `</ul>`;
+  }
+  if (fresh.length) {
+    html += `<div class="lbl row2">新しい予定(${fresh.length}件)<span>まとめて ${sel("all", opts)}</span></div><ul class="imp">`;
+    let last = "";
+    fresh.forEach((x, i) => {
+      if (x.date !== last) { last = x.date; html += `<li class="dh">${esc(dayLabel(x.date))}</li>`; }
+      html += `<li><div class="it"><b>${esc(x.title)}</b><small>${esc(x.allDay ? "終日" : x.start + (x.end ? "〜" + x.end : ""))}${many ? "・" + esc(x.feed.name) : ""}${x.memo ? "・" + esc(x.memo.split("\n")[0]) : ""}</small></div>${sel("f" + i, opts)}</li>`;
+    });
+    html += `</ul>`;
+  }
+  if (!fresh.length && !changed.length && !gone.length && feeds.some(f => f.items)) html += `<p class="empty">新しい予定はありません</p>`;
+  html += `<p class="err" id="ie"></p>
+<div class="btns"><button class="sub" id="iset">カレンダーの設定</button><button class="sub" id="ix">閉じる</button></div>
+${fresh.length || changed.length || gone.length ? `<div class="btns stick"><button class="main" id="iok" disabled>取りこむ</button></div>` : ""}`;
+  openSheet(html, sh => {
+    $("ix").onclick = () => closeSheet();
+    $("iset").onclick = showFeeds;
+    const val = k => sh.querySelector(`[data-k="${k}"]`)?.value || "";
+    const count = () => {
+      const n = sh.querySelectorAll(".imp select").length ? [...sh.querySelectorAll(".imp select")].filter(x => x.value).length : 0;
+      if ($("iok")) { $("iok").disabled = !n; $("iok").textContent = n ? `決める(${n}件)` : "取りこむ"; }
+    };
+    sh.addEventListener("change", e => {
+      if (e.target.dataset.k === "all") { const v = e.target.value; sh.querySelectorAll('[data-k^="f"]').forEach(x => x.value = v); }
+      count();
+    });
+    count();
+    if ($("iok")) $("iok").onclick = async () => {
+      const base = I.prune(S.ical.done), ops = [];
+      let nAdd = 0, nFix = 0, nDel = 0;
+      fresh.forEach((x, i) => {
+        const v = val("f" + i); if (!v) return;
+        const rec = { f: x.feed.id, e: "", s: x.sig, d: x.date };
+        if (v === "skip") { base[x.h] = rec; return; }
+        const id = F.newEventId(), vis = child ? "all" : v;
+        const ev = { title: x.title, date: x.date, allDay: x.allDay, start: x.start, end: x.end, memo: x.memo, author: S.me.mid, vis, viewers: viewersFor(vis, []) };
+        ops.push({ add: [id, ev], rec: [x.h, { ...rec, e: id }] }); nAdd++;
+      });
+      changed.forEach((x, i) => {
+        const v = val("c" + i); if (!v) return;
+        const rec = { ...S.ical.done[x.h], s: x.sig, d: x.date };
+        if (v === "keep") { base[x.h] = rec; return; }
+        ops.push({ set: [x.eid, { title: x.title, date: x.date, allDay: x.allDay, start: x.start, end: x.end }], rec: [x.h, rec] }); nFix++;
+      });
+      gone.forEach((x, i) => {
+        const v = val("g" + i); if (!v) return;
+        const rec = { ...S.ical.done[x.h], s: "gone" };
+        if (v === "keep") { base[x.h] = rec; return; }
+        ops.push({ del: x.eid, rec: [x.h, { ...rec, e: "" }] }); nDel++;
+      });
+      $("iok").disabled = true; $("ie").textContent = "";
+      try {
+        await F.importIcal(S.me.mid, ops, S.ical.feeds, base);
+        S.ical = { feeds: S.ical.feeds, done: { ...base, ...Object.fromEntries(ops.map(o => o.rec)) } };
+        toast([nAdd && `${nAdd}件 取りこみました`, nFix && `${nFix}件 直しました`, nDel && `${nDel}件 消しました`].filter(Boolean).join("・") || "決めました");
+        showIphone(true);
+      } catch (e) { $("ie").textContent = errMsg(e); count(); }
+    };
+  });
+}
+
+/* iPhone のカレンダーのリンクを足す・外す */
+function showFeeds() {
+  const feeds = S.ical.feeds;
+  openSheet(`<h3>📱 iPhone のカレンダー</h3>
+${feeds.length ? `<ul class="fam">${feeds.map((f, i) => `<li><b>${esc(f.name)}</b><span class="fb"><button class="mini del" data-fd="${i}">外す</button></span></li>`).join("")}</ul>` : ""}
+<form id="ff" class="card">
+<div class="lbl">カレンダーを足す</div>
+<ol class="how">
+<li>iPhone の「カレンダー」アプリで、下の「カレンダー」を押す</li>
+<li>取りこみたいカレンダーの ⓘ を押す</li>
+<li>「公開カレンダー」をオンにして、「リンクを共有」→「コピー」</li>
+<li>下に貼る</li>
+</ol>
+<label>名前(自分でわかればOK)<input id="fn" maxlength="20" required placeholder="例: 仕事"></label>
+<label>リンク<input id="fu" required inputmode="url" autocomplete="off" placeholder="webcal://p00-caldav.icloud.com/published/..."></label>
+<button class="main" id="fok">足す</button>
+<p class="small">このリンクを知っている人は、だれでもそのカレンダーを見られます。リンクはあなただけがしまっておきます(家族にも見えません)。</p>
+</form>
+<p class="err" id="fe"></p>
+<div class="btns"><button class="sub" id="fx">閉じる</button>${feeds.length ? `<button class="main" id="fgo">取りこむ画面へ</button>` : ""}</div>`, sh => {
+    $("fx").onclick = () => closeSheet();
+    if ($("fgo")) $("fgo").onclick = () => showIphone();
+    sh.querySelectorAll("[data-fd]").forEach(b => b.onclick = async () => {
+      const f = feeds[+b.dataset.fd];
+      if (!confirm(`「${f.name}」を外しますか？\n(取りこんだ予定は消えません)`)) return;
+      const next = { feeds: feeds.filter(x => x !== f), done: S.ical.done };
+      try { await F.saveIcal(S.me.mid, next); S.ical = next; feedCache.delete(f.id); showFeeds(); } catch (x) { $("fe").textContent = errMsg(x); }
+    });
+    $("ff").onsubmit = async e => {
+      e.preventDefault(); $("fe").textContent = "";
+      const url = I.cleanUrl($("fu").value), name = $("fn").value.trim();
+      if (!url) { $("fe").textContent = "iPhone の公開カレンダーのリンクではないようです(webcal://p00-caldav.icloud.com/published/… の形)"; return; }
+      if (feeds.length >= 10) { $("fe").textContent = "カレンダーは10個までです"; return; }
+      const id = (await I.hashKey("feed", url)).slice(0, 10);
+      if (feeds.some(f => f.id === id)) { $("fe").textContent = "このカレンダーは、もう足してあります"; return; }
+      $("fok").disabled = true;
+      // 足す前に、ちゃんと読めるか確かめる
+      try { const ICAL = await I.loadIcal(); I.parseIcs(ICAL, await I.fetchIcs(url)); }
+      catch (x) { console.warn(x); $("fe").textContent = errMsg(x); $("fok").disabled = false; return; }
+      const next = { feeds: [...feeds, { id, name, url }], done: S.ical.done };
+      try { await F.saveIcal(S.me.mid, next); S.ical = next; toast(`「${name}」を足しました`); showIphone(); }
+      catch (x) { $("fe").textContent = errMsg(x); $("fok").disabled = false; }
     };
   });
 }

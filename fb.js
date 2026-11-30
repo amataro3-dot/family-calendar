@@ -195,3 +195,37 @@ export function watchTags(mid, cb) {
   return onSnapshot(doc(db, "tags", mid), s => cb(s.exists() ? (s.data().list || []) : []), () => cb([]));
 }
 export const saveTags = (mid, list) => setDoc(doc(db, "tags", mid), { list });
+
+/* ---------- iPhone から取りこむ(v=7〜) ----------
+   ical/{mid} = { feeds: [{ id, name, url }], done: { [しるし]: { f, e, s, d } } }。本人だけ読み書き
+   - feeds: iPhone の公開カレンダーのリンク(知っている人ならだれでも読めるので、本人だけがしまう)
+   - done:  取りこんだ・取りこまないと決めた予定の記録(f: カレンダー、e: 予定のid(取りこまないなら "")、s: しるし、d: 日にち) */
+const EMPTY_ICAL = () => ({ feeds: [], done: {} });
+export function watchIcal(mid, cb) {
+  return onSnapshot(doc(db, "ical", mid), s => cb(s.exists() ? { ...EMPTY_ICAL(), ...s.data() } : EMPTY_ICAL()), () => cb(EMPTY_ICAL()));
+}
+export const saveIcal = (mid, data) => setDoc(doc(db, "ical", mid), { feeds: data.feeds, done: data.done });
+export const newEventId = () => doc(collection(db, "events")).id;
+
+/* まとめて書く: ops = [{ add: [id, ev] } | { set: [id, 直すところ] } | { del: id }]。どれにも rec: [しるし, 記録] がつく
+   base = 先に入れておく記録(「取りこまない」など)
+   ルールで1回に読める数(20)をこえないように、8つずつ分けて書く(予定1つで2つ読む)。
+   どの回にも ical/{mid} を一緒に書くので、途中で止まっても、書けた分の記録は残る(同じ予定が2回入らない) */
+export async function importIcal(mid, ops, feeds, base) {
+  const ref = doc(db, "ical", mid);
+  const done = { ...base };
+  const chunks = [];
+  for (let i = 0; i < ops.length; i += 8) chunks.push(ops.slice(i, i + 8));
+  if (!chunks.length) chunks.push([]);
+  for (const part of chunks) {
+    const b = writeBatch(db);
+    for (const o of part) {
+      if (o.add) b.set(doc(db, "events", o.add[0]), { ...o.add[1], createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+      else if (o.set) b.update(doc(db, "events", o.set[0]), { ...o.set[1], updatedAt: serverTimestamp() });
+      else if (o.del) b.delete(doc(db, "events", o.del));
+      if (o.rec) done[o.rec[0]] = o.rec[1];
+    }
+    b.set(ref, { feeds, done: { ...done } });
+    await b.commit();
+  }
+}
