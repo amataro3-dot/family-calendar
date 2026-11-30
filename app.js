@@ -1,14 +1,16 @@
-/* カレンダー(家族用) 画面(v=7)
+/* カレンダー(家族用) 画面(v=8)
    - ログイン → 月のカレンダー。日を押すとその日の予定。＋で予定を書く
    - 登録: ホストが「家族の設定」で名前・大人/子ども・色を用意 → 家族はログイン画面の「はじめて使う人」で自分の名前を押して、自分でパスワードを決める
    - 見せる相手: 大人は「家族みんな / ほかの大人の名前(=大人だけ) / 自分だけ / えらぶ」。子どもの予定はいつも家族みんな
      (v=5〜: 「大人だけ」と書かず、ほかの大人の名前を出す。えみの画面は「みつる」、みつるの画面は「えみ」)
    - タグ(v=6〜): 一人ひとりが「バイト」「塾」などを作っておく。日を押して、その日の上のタグを押すと、すぐ予定に入る
    - iPhone から取りこむ(v=7〜): iPhone の公開カレンダーを読んで、1件ずつ見せる相手を決めて取りこむ。iPhone で変わった・消えたら知らせる
+   - 祝日(v=8〜): holidays.js で計算。月のカレンダーは日曜と同じ赤、日を押したときの見出しに名前
    - 子どもの画面には、大人/子ども・見せる相手のしくみを一切出さない(欄・説明・見える人・しるし)
    - 直す・消すは、書いた本人だけ。ホストは「家族の設定」で家族を用意する・パスワードをリセット・外す */
-import * as F from "./fb.js?v=7";
-import * as I from "./iphone.js?v=7";
+import * as F from "./fb.js?v=8";
+import * as I from "./iphone.js?v=8";
+import { holidayName } from "./holidays.js?v=8";
 
 const COLORS = ["#e8664a", "#3b82c4", "#3a9d6a", "#d4a017", "#9b59b6", "#e05a9a", "#16a3a3", "#7a8a99"];
 const WD = ["日", "月", "火", "水", "木", "金", "土"];
@@ -254,9 +256,10 @@ function render() {
   for (let i = 0; i < 42; i++) {
     const d = new Date(first.getFullYear(), first.getMonth(), first.getDate() + i);
     const k = ymd(d), evs = eventsOn(k);
-    const cls = ["d", d.getMonth() !== mo && "out", k === today && "today", k === S.sel && "sel", d.getDay() === 0 && "sun", d.getDay() === 6 && "sat"].filter(Boolean).join(" ");
+    const hol = holidayName(k);
+    const cls = ["d", d.getMonth() !== mo && "out", k === today && "today", k === S.sel && "sel", (d.getDay() === 0 || hol) && "sun", d.getDay() === 6 && !hol && "sat"].filter(Boolean).join(" ");
     const dots = evs.slice(0, 4).map(e => `<i style="background:${colorOf(e.author)}"></i>`).join("") + (evs.length > 4 ? `<b>+</b>` : "");
-    cells += `<button class="${cls}" data-d="${k}"><span class="n">${d.getDate()}</span><span class="dots">${dots}</span></button>`;
+    cells += `<button class="${cls}" data-d="${k}"${hol ? ` title="${hol}"` : ""}><span class="n">${d.getDate()}</span><span class="dots">${dots}</span></button>`;
     if (i === 34 && new Date(y, mo, 1 - m.getDay() + 35).getMonth() !== mo) break;   // 5週で足りる月は5週
   }
   const meM = mem(S.me.mid) || {};
@@ -271,7 +274,7 @@ function render() {
 <div class="week">${WD.map((w, i) => `<span class="${i === 0 ? "sun" : i === 6 ? "sat" : ""}">${w}</span>`).join("")}</div>
 <div class="grid" id="grid">${cells}</div>
 <section class="day">
- <h2>${dayLabel(S.sel)}</h2>
+ <h2>${dayLabel(S.sel)}${holidayName(S.sel) ? ` <span class="hol">${holidayName(S.sel)}</span>` : ""}</h2>
  <div class="tags">${S.tags.map((t, i) => `<button class="tag" data-tag="${i}">🏷 ${esc(t.name)}${t.allDay ? "" : `<small>${esc(t.start)}${t.end ? "〜" + esc(t.end) : ""}</small>`}</button>`).join("")}<button class="tag new" id="tagset">${S.tags.length ? "＋" : "🏷 タグを作る"}</button></div>
  ${list.length ? `<ul class="evs">${list.map(e => `<li data-id="${e.id}" style="--c:${colorOf(e.author)}">
   <span class="t">${esc(timeLabel(e))}</span>

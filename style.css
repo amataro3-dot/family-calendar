@@ -50,6 +50,7 @@ a{color:var(--ac)}
 
 /* その日の予定 */
 .day h2{font-size:17px;margin:16px 4px 8px}
+.day h2 .hol{font-size:14px;font-weight:600;color:var(--sun);margin-left:4px}
 .empty{color:var(--sub);font-size:14px;margin:4px}
 .evs{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
 .evs li{background:var(--card);border-radius:12px;padding:10px 12px 10px 16px;border-left:6px solid var(--c);display:grid;grid-template-columns:auto 1fr;column-gap:10px;cursor:pointer;box-shadow:0 1px 3px #0001}
