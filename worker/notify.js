@@ -163,7 +163,7 @@ async function send(sa, tok, token, m) {
 }
 
 /* ---------- 1回分 ---------- */
-export async function run(env, now = Date.now()) {
+async function run(env, now = Date.now()) {
   const sa = JSON.parse(env.SA_KEY);
   const tok = await accessToken(sa);
   const db = store(sa, tok);
