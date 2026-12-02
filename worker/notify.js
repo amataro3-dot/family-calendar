@@ -8,7 +8,9 @@
    - Firestore の無料の回数におさまるように、予定は sys/notify にためておく(1時間に1回だけ全部読み直す。
      5分おきには「変わった予定」と feed だけ読む)。同じ通知を2回送らないように、送ったものも sys/notify に残す
    - 時間は日本時間(UTC+9、夏時間なし)
-   - 直したら Cloudflare → Workers → family-notify →「コードを編集」に貼って「デプロイ」 */
+   - 直したら Cloudflare → Workers → family-notify →「コードを編集」に貼って「デプロイ」
+     スマホで貼るときは、1行にちぢめた notify.min.js を貼る(長いコードを貼ると、エディタが字下げを足してくずれることがある)
+     作り方: npx esbuild worker/notify.js --minify --format=esm --target=es2020 --charset=utf8 で出して、中の改行を \n にする */
 
 const SITE = "https://calendar.muddys-games.com/";
 const ICON = SITE + "icons/icon-192.png";
