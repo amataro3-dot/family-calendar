@@ -131,3 +131,17 @@ select{font:inherit;font-size:14px;padding:8px 6px;border:1px solid var(--bd);bo
 .how{margin:0 0 4px;padding-left:1.3em;font-size:13px;color:var(--tx)}
 .how li{margin:2px 0}
 .btns.stick{position:sticky;bottom:calc(-16px - env(safe-area-inset-bottom));background:var(--bg);margin:10px -16px calc(-16px - env(safe-area-inset-bottom));padding:10px 16px calc(16px + env(safe-area-inset-bottom));box-shadow:0 -4px 10px #0000000d}
+/* 通知(v=11〜) */
+.bell{display:flex;align-items:center;gap:8px;background:#fff;border-radius:12px;padding:6px 12px;margin:10px 0}
+.bell b{font-size:14px;font-weight:400;color:var(--sub);white-space:nowrap}
+.bell select{flex:1;min-width:0;max-width:none;font:inherit;font-size:16px;padding:8px 10px;border:1px solid var(--bd);border-radius:10px;background:#fff;color:var(--tx)}
+.bell+.small{margin-top:-4px}
+.nt{background:#fff;border-radius:12px;padding:2px 12px;margin:6px 0}
+.nt .chk{margin:10px 0}
+.nt .chk span{flex:1}
+.nt .chk small{display:block;font-size:12px;color:var(--sub)}
+.st{display:flex;align-items:center;gap:8px;background:var(--ac2);color:var(--ac);border-radius:12px;padding:10px 12px;font-weight:700;font-size:15px}
+.wide{width:100%;padding:14px}
+.steps{margin:6px 0;padding-left:22px}.steps li{margin:8px 0}
+.ic{display:inline-block;border:1px solid var(--bd);background:#fff;border-radius:6px;padding:0 6px;font-size:14px}
+label.time input{width:auto;display:block}

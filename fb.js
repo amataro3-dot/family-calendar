@@ -10,7 +10,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   getFirestore, doc, getDoc, collection, query, where, onSnapshot, writeBatch,
-  addDoc, updateDoc, deleteDoc, serverTimestamp, deleteField, setDoc
+  updateDoc, deleteDoc, serverTimestamp, deleteField, setDoc
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const CONFIG = {
@@ -203,9 +203,28 @@ export function watchEvents(mid, cb, err) {
   const q = query(collection(db, "events"), where("viewers", "array-contains", mid));
   return onSnapshot(q, s => cb(s.docs.map(d => ({ id: d.id, ...d.data() }))), err);
 }
-export const addEvent = ev => addDoc(collection(db, "events"), { ...ev, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
-export const saveEvent = (id, ev) => updateDoc(doc(db, "events", id), { ...ev, updatedAt: serverTimestamp() });
-export const removeEvent = id => deleteDoc(doc(db, "events", id));
+/* 予定を書く・直す・消すときは、通知のための記録(feed)も一緒に書く(v=11〜)。
+   full = 直したあとの予定ぜんぶ(feed に入れるタイトル・日にち・見せる人のため) */
+export async function addEvent(ev) {
+  const id = newEventId();
+  const b = writeBatch(db);
+  b.set(doc(db, "events", id), { ...ev, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+  addFeed(b, ev.author, [feedItem("add", id, ev)]);
+  await b.commit();
+  return id;
+}
+export async function saveEvent(id, ev, full) {
+  const b = writeBatch(db);
+  b.update(doc(db, "events", id), { ...ev, updatedAt: serverTimestamp() });
+  addFeed(b, (full || ev).author, [feedItem("edit", id, { ...(full || {}), ...ev })]);
+  await b.commit();
+}
+export async function removeEvent(id, full) {
+  const b = writeBatch(db);
+  b.delete(doc(db, "events", id));
+  if (full) addFeed(b, full.author, [feedItem("del", id, full)]);
+  await b.commit();
+}
 
 /* ---------- タグ(v=6〜。一人ひとり別々。tags/{mid} = { list: [{ id, name, allDay, start, end, vis, picks }] }。本人だけ読み書き) ---------- */
 export function watchTags(mid, cb) {
@@ -232,17 +251,85 @@ export async function importIcal(mid, ops, feeds, base) {
   const ref = doc(db, "ical", mid);
   const done = { ...base };
   const chunks = [];
-  for (let i = 0; i < ops.length; i += 8) chunks.push(ops.slice(i, i + 8));
+  for (let i = 0; i < ops.length; i += 7) chunks.push(ops.slice(i, i + 7));   // v=11〜: feed も書くので 7つずつ
   if (!chunks.length) chunks.push([]);
   for (const part of chunks) {
     const b = writeBatch(db);
+    const items = [];
     for (const o of part) {
-      if (o.add) b.set(doc(db, "events", o.add[0]), { ...o.add[1], createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
-      else if (o.set) b.update(doc(db, "events", o.set[0]), { ...o.set[1], updatedAt: serverTimestamp() });
-      else if (o.del) b.delete(doc(db, "events", o.del));
+      if (o.add) { b.set(doc(db, "events", o.add[0]), { ...o.add[1], createdAt: serverTimestamp(), updatedAt: serverTimestamp() }); items.push(feedItem("add", o.add[0], o.add[1])); }
+      else if (o.set) { b.update(doc(db, "events", o.set[0]), { ...o.set[1], updatedAt: serverTimestamp() }); if (o.full) items.push(feedItem("edit", o.set[0], { ...o.full, ...o.set[1] })); }
+      else if (o.del) { b.delete(doc(db, "events", o.del)); if (o.full) items.push(feedItem("del", o.del, o.full)); }
       if (o.rec) done[o.rec[0]] = o.rec[1];
     }
+    addFeed(b, mid, items);
     b.set(ref, { feeds, done: { ...done } });
     await b.commit();
   }
+}
+
+/* ---------- 通知(v=11〜) ----------
+   notify/{mid} = { a, b, c(オン/オフ), morning "07:00", defTimed, defAllDay, ev: { [予定のid]: 何分前 } }。本人だけ読み書き
+     何分前: "none" なし / "0" その時間 / "5" "10" "30" "60" "120" / "p21" 前の日の21時 / "d7" その日の7時(終日)
+   push/{mid}   = { t: { [トークンの鍵]: { token, ua, at } } }。スマホごとの FCM のトークン。本人だけ読み書き
+   feed/{id}    = { by, at, items: [{ k: add|edit|del, i: 予定のid, t: タイトル, d: 日にち, s: はじまり, v: 見せる人 }] }
+                  家族が予定を足した・変えた・消したときの記録。書くだけ(読むのは通知の係の Worker。送ったら消す) */
+function feedItem(k, id, ev) {
+  return { k, i: id, t: String(ev.title || "").slice(0, 100), d: ev.date || "", s: ev.allDay ? "" : (ev.start || ""), v: (ev.viewers || []).slice(0, 20) };
+}
+function addFeed(b, by, items) {
+  if (!by || !items.length) return;
+  b.set(doc(collection(db, "feed")), { by, at: serverTimestamp(), items: items.slice(0, 10) });
+}
+
+export function watchNotify(mid, cb) {
+  return onSnapshot(doc(db, "notify", mid), s => cb(s.exists() ? s.data() : null), () => cb(null));
+}
+/* 設定を全部書く(ev は、いまある予定のぶんだけにして書き直す) */
+export const saveNotify = (mid, data) => setDoc(doc(db, "notify", mid), data);
+/* 1つの予定の「何分前」。code = null ならはじめの値にもどす */
+export const setRemind = (mid, id, code) =>
+  setDoc(doc(db, "notify", mid), { ev: { [id]: code == null ? deleteField() : code } }, { merge: true });
+
+const MSG = "https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging.js";
+export const VAPID = "BBuD3U7X_2KASI8xwbr7z74usW419N6Rbj5xd3v8ePdho_-y9htSrkXz4OAIGongof8d3fcx4djCNk47owm9-MU";   // ウェブプッシュの公開鍵(公開してよい)
+let msg = null;
+async function messaging() {
+  if (msg) return msg;
+  const m = await import(MSG);
+  if (!(await m.isSupported())) throw new Error("push-unsupported");
+  msg = { m, it: m.getMessaging(app) };
+  return msg;
+}
+/* このブラウザで通知が使えるか */
+export async function pushSupported() {
+  if (!("serviceWorker" in navigator) || !("Notification" in window) || !("PushManager" in window)) return false;
+  try { await messaging(); return true; } catch (e) { return false; }
+}
+const tokenKey = async t => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)))].slice(0, 8).map(b => b.toString(16).padStart(2, "0")).join("");
+const LS = "fc-push";
+/* このスマホで通知を受けている家族の番号(なければ "") */
+export function pushMid() { try { return JSON.parse(localStorage.getItem(LS) || "{}").mid || ""; } catch (e) { return ""; } }
+/* 通知を受ける: トークンをもらって push/{mid} にしまう(許可はこの前に Notification.requestPermission で) */
+export async function pushOn(mid, ua) {
+  const { m, it } = await messaging();
+  const reg = await navigator.serviceWorker.register("./firebase-messaging-sw.js");
+  const token = await m.getToken(it, { vapidKey: VAPID, serviceWorkerRegistration: reg });
+  if (!token) throw new Error("push-no-token");
+  const k = await tokenKey(token);
+  let old = null; try { old = JSON.parse(localStorage.getItem(LS) || "null"); } catch (e) { }
+  if (old && old.k && old.mid === mid && old.k !== k) { try { await updateDoc(doc(db, "push", mid), { ["t." + old.k]: deleteField() }); } catch (e) { } }
+  await setDoc(doc(db, "push", mid), { t: { [k]: { token, ua, at: serverTimestamp() } } }, { merge: true });
+  localStorage.setItem(LS, JSON.stringify({ mid, k }));
+}
+/* 通知をやめる(このスマホだけ) */
+export async function pushOff() {
+  let old = null; try { old = JSON.parse(localStorage.getItem(LS) || "null"); } catch (e) { }
+  localStorage.removeItem(LS);
+  if (old?.mid && old?.k) { try { await updateDoc(doc(db, "push", old.mid), { ["t." + old.k]: deleteField() }); } catch (e) { } }
+  try { const { m, it } = await messaging(); await m.deleteToken(it); } catch (e) { }
+}
+/* アプリを開いているときに届いた通知 */
+export async function onPush(cb) {
+  try { const { m, it } = await messaging(); return m.onMessage(it, p => cb(p.notification || {}, p.fcmOptions || {})); } catch (e) { return () => { }; }
 }

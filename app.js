@@ -1,4 +1,4 @@
-/* カレンダー(家族用) 画面(v=9)
+/* カレンダー(家族用) 画面(v=11)
    - ログイン → 月のカレンダー。日を押すとその日の予定。＋で予定を書く
    - 登録: ホストが「家族の設定」で名前・大人/子ども・色を用意 → 家族はログイン画面の「はじめて使う人」で自分の名前を押して、自分でパスワードを決める
    - 見せる相手: 大人は「家族みんな / ほかの大人の名前(=大人だけ) / 自分だけ / えらぶ」。子どもの予定はいつも家族みんな
@@ -9,16 +9,22 @@
    - 何日もつづく予定(v=9〜): endDate(おわりの日)。はじまりからおわりまで毎日出る
    - くり返す予定(v=9〜): repeat(day|week|month|year)・days(毎週の曜日)・until(いつまで)・skip(この日だけ消した日)
      何日もつづく予定とくり返しは、1つの予定でいっしょには使えない
+   - 通知(v=11〜): 予定の前(見る人が一人ずつ、予定ごとに何分前かをえらぶ)・毎朝のまとめ・家族が予定を足した/変えた/消したとき。
+     送るのは Cloudflare Worker family-notify(5分おき)。スマホごとに「🔔 通知」でオンにする。iPhone はホーム画面に追加したときだけ
    - 子どもの画面には、大人/子ども・見せる相手のしくみを一切出さない(欄・説明・見える人・しるし)
    - 直す・消すは、書いた本人だけ。ホストは「家族の設定」で家族を用意する・パスワードをリセット・外す */
-import * as F from "./fb.js?v=10";
-import * as I from "./iphone.js?v=10";
-import { holidayName } from "./holidays.js?v=10";
+import * as F from "./fb.js?v=11";
+import * as I from "./iphone.js?v=11";
+import { holidayName } from "./holidays.js?v=11";
 
 const COLORS = ["#e8664a", "#3b82c4", "#3a9d6a", "#d4a017", "#9b59b6", "#e05a9a", "#16a3a3", "#7a8a99"];
 const WD = ["日", "月", "火", "水", "木", "金", "土"];
 const VIS = { all: "家族みんな", adults: "大人だけ", self: "自分だけ", pick: "えらぶ" };
 const ROLE = { host: "ホスト", adult: "大人", child: "子ども" };
+/* 通知の「何分前」(v=11〜)。Worker(worker/notify.js)と同じ */
+const TIMED = [["none", "なし"], ["0", "その時間"], ["5", "5分前"], ["10", "10分前"], ["30", "30分前"], ["60", "1時間前"], ["120", "2時間前"], ["p21", "前の日の21時"]];
+const ALLDAY = [["none", "なし"], ["d7", "その日の7時"], ["p21", "前の日の21時"]];
+const NOTIFY0 = { a: true, b: true, c: true, morning: "07:00", defTimed: "30", defAllDay: "p21", ev: {} };
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -37,7 +43,13 @@ const S = {
   open: new Set(), // まだ登録していない人(家族の設定で使う)
   tags: [],        // 自分のタグ
   ical: { feeds: [], done: {} },   // iPhone から取りこむ(本人だけ)
+  notify: { ...NOTIFY0 },          // 通知の設定(本人だけ)
 };
+/* 通知を押して開いたときは、その日を出す(?d=YYYY-MM-DD) */
+(() => {
+  const d = new URLSearchParams(location.search).get("d");
+  if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)) { S.sel = d; const x = parse(d); S.month = new Date(x.getFullYear(), x.getMonth(), 1); history.replaceState(null, "", location.pathname); }
+})();
 const members = () => S.fam?.members || {};
 const mem = mid => members()[mid];
 const isAdult = role => role === "host" || role === "adult";
@@ -214,6 +226,31 @@ async function start(user) {
   S.stop.push(F.watchOpen(list => { S.open = new Set(list.map(o => o.mid)); }));
   S.stop.push(F.watchTags(S.me.mid, list => { S.tags = list; render(); }));
   S.stop.push(F.watchIcal(S.me.mid, d => { S.ical = d; }));
+  S.stop.push(F.watchNotify(S.me.mid, d => { S.notify = { ...NOTIFY0, ...(d || {}), ev: d?.ev || {} }; }));
+  // このスマホで通知を受けているなら、トークンを新しくしておく(変わることがある)
+  if (F.pushMid() === S.me.mid && window.Notification?.permission === "granted") F.pushOn(S.me.mid, deviceName()).catch(e => console.warn(e));
+  F.onPush((n, o) => { if (n.title) toast(n.title + (n.body ? "  " + n.body.split("\n")[0] : "")); }).then(f => S.stop.push(f));
+}
+
+/* ---------- 通知の「何分前」(v=11〜) ---------- */
+const isIos = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const isStandalone = () => navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+const deviceName = () => isIos() ? "iPhone" : /Android/.test(navigator.userAgent) ? "Android" : "PC";
+const remindDef = allDay => allDay ? S.notify.defAllDay : S.notify.defTimed;
+const remindOk = (code, allDay) => (allDay ? ALLDAY : TIMED).some(([k]) => k === code);
+/* その予定の、自分への通知(えらんでいなければ、はじめの値) */
+function remindOf(e) {
+  const c = e?.id ? S.notify.ev[e.id] : undefined;
+  return c != null && remindOk(c, !!e.allDay) ? c : remindDef(!!e?.allDay);
+}
+const remindOpts = (allDay, v) => (allDay ? ALLDAY : TIMED).map(([k, t]) => `<option value="${k}" ${k === v ? "selected" : ""}>${t}</option>`).join("");
+const bellRow = (id, allDay, v) => `<div class="bell"><b>🔔 あなたへの通知</b><select id="${id}">${remindOpts(allDay, v)}</select></div>`;
+/* えらんだ「何分前」をしまう(はじめの値と同じなら、しまわない) */
+async function saveRemind(id, allDay, code) {
+  const cur = S.notify.ev[id];
+  const want = code === remindDef(allDay) ? null : code;
+  if ((cur ?? null) === want) return;
+  await F.setRemind(S.me.mid, id, want);
 }
 
 let setupBusy = false;
@@ -367,10 +404,17 @@ function swipe(el) {
 function showEvent(e) {
   openSheet(`<h3><i class="dot" style="background:${colorOf(e.author)}"></i>${esc(e.title)}</h3>
 <p class="meta">${esc(whenText(e))}</p>
+${bellRow("vb", !!e.allDay, remindOf(e))}
 ${e.memo ? `<p class="memo">${esc(e.memo)}</p>` : ""}
 <p class="meta">書いた人: ${esc(nameOf(e.author))}${isChild() ? "" : `<br>見える人: ${esc(e.vis === "all" ? "家族みんな" : visLabel(e).replace(/^👀 /, ""))}`}</p>
 <p class="small">予定を直せるのは、書いた人だけです。</p>
-<div class="btns"><button class="sub" id="x">閉じる</button></div>`, () => { $("x").onclick = () => closeSheet(); });
+<div class="btns"><button class="sub" id="x">閉じる</button></div>`, () => {
+    $("x").onclick = () => closeSheet();
+    $("vb").onchange = async () => {
+      const c = $("vb").value;
+      try { await saveRemind(e.id, !!e.allDay, c); toast(`通知を「${(e.allDay ? ALLDAY : TIMED).find(x => x[0] === c)[1]}」にしました`); } catch (x) { toast(errMsg(x)); }
+    };
+  });
 }
 
 /* くり返す予定を押したとき(自分の予定) */
@@ -390,11 +434,11 @@ ${e.memo ? `<p class="memo">${esc(e.memo)}</p>` : ""}
     $("r1").onclick = async () => {
       if (!confirm(`${dayLabel(day)}の「${e.title}」だけ消しますか？\n(ほかの日はそのままです)`)) return;
       const skip = [...new Set([...(e.skip || []), day])].sort().slice(-300);
-      try { await F.saveEvent(e.id, { skip }); closeSheet(); toast("この日だけ消しました"); } catch (x) { $("re").textContent = errMsg(x); }
+      try { await F.saveEvent(e.id, { skip }, e); closeSheet(); toast("この日だけ消しました"); } catch (x) { $("re").textContent = errMsg(x); }
     };
     $("r3").onclick = async () => {
       if (!confirm(`「${e.title}」を全部消しますか？\n(くり返しの日が全部なくなります)`)) return;
-      try { await F.removeEvent(e.id); closeSheet(); toast("消しました"); } catch (x) { $("re").textContent = errMsg(x); }
+      try { await F.removeEvent(e.id, e); closeSheet(); toast("消しました"); } catch (x) { $("re").textContent = errMsg(x); }
     };
   });
 }
@@ -420,6 +464,8 @@ function editEvent(e) {
 <label id="eul" ${v.until ? "" : "hidden"}>いつまで<input id="eu2" type="date" value="${esc(v.until)}"></label>
 </div>
 <p class="small" id="erh"></p>
+${bellRow("eb", !!v.allDay, e ? remindOf(e) : remindDef(!!v.allDay))}
+<p class="small">${child ? "通知は、あなたのスマホにだけ届きます。" : "見る人は、それぞれ自分で何分前かを決めます。"}</p>
 <label>メモ<textarea id="em" maxlength="1000" rows="3">${esc(v.memo)}</textarea></label>
 ${child ? "" : `<div class="lbl">見せる相手</div>
 <div class="seg" id="ev">${Object.entries(VIS).map(([k, t]) => `<button type="button" data-v="${k}" class="${v.vis === k ? "on" : ""}">${esc(k === "adults" ? adultsLabel() : t)}</button>`).join("")}</div>
@@ -430,7 +476,11 @@ ${child ? "" : `<div class="lbl">見せる相手</div>
 </form>`, () => {
     let vis = child ? "all" : v.vis;
     const hint = () => { if ($("evh")) $("evh").textContent = { all: "家族みんなに見えます", adults: adultsLabel() + "とあなたに見えます", self: "あなただけに見えます", pick: "チェックした人とあなたに見えます" }[vis]; };
-    const timeOn = () => { $("etime").hidden = $("ea").checked; };
+    let bellAll = !!v.allDay;
+    const timeOn = () => {
+      $("etime").hidden = $("ea").checked;
+      if (bellAll !== $("ea").checked) { bellAll = $("ea").checked; $("eb").innerHTML = remindOpts(bellAll, remindDef(bellAll)); }   // 終日にしたら、えらべる時間をかえる
+    };
     // 何日もつづく ⇔ くり返し は、どちらか1つだけ
     const spanOn = () => {
       const multi = $("emd").checked, rep = $("er").value;
@@ -452,7 +502,7 @@ ${child ? "" : `<div class="lbl">見せる相手</div>
     $("ec").onclick = () => closeSheet();
     if (e) $("edel").onclick = async () => {
       if (!confirm(RP[e.repeat] ? "くり返しの予定を全部消しますか？" : "この予定を消しますか？")) return;
-      try { await F.removeEvent(e.id); closeSheet(); toast("消しました"); } catch (x) { $("ex").textContent = errMsg(x); }
+      try { await F.removeEvent(e.id, e); closeSheet(); toast("消しました"); } catch (x) { $("ex").textContent = errMsg(x); }
     };
     $("ef").onsubmit = async ev => {
       ev.preventDefault();
@@ -477,7 +527,9 @@ ${child ? "" : `<div class="lbl">見せる相手</div>
       if (!data.title) { $("ex").textContent = "タイトルを入れてください"; return; }
       $("eok").disabled = true;
       try {
-        if (e) await F.saveEvent(e.id, data); else await F.addEvent(data);
+        const id = e ? e.id : await F.addEvent(data);
+        if (e) await F.saveEvent(e.id, data, data);
+        saveRemind(id, allDay, $("eb").value).catch(x => console.warn(x));
         S.sel = data.date; const d = parse(data.date); S.month = new Date(d.getFullYear(), d.getMonth(), 1);
         closeSheet(); render(); toast(e ? "直しました" : "書きました");
       } catch (x) { $("ex").textContent = errMsg(x); $("eok").disabled = false; }
@@ -490,6 +542,7 @@ function showMenu() {
   const m = mem(S.me.mid) || {};
   openSheet(`<h3><i class="dot" style="background:${m.color}"></i>${esc(m.name)} ${isHost() ? "<small>ホスト</small>" : ""}</h3>
 <div class="menu">
+<button class="sub" id="mn">🔔 通知</button>
 ${isHost() ? `<button class="sub" id="mf">👪 家族の設定</button>` : ""}
 <button class="sub" id="mt">🏷 タグ</button>
 <button class="sub" id="mi">📱 iPhone から取りこむ</button>
@@ -499,6 +552,7 @@ ${isHost() ? `<button class="sub" id="mf">👪 家族の設定</button>` : ""}
 </div>`, () => {
     if (isHost()) $("mf").onclick = showFamily;
     $("mt").onclick = showTags;
+    $("mn").onclick = () => showNotify();
     $("mi").onclick = () => showIphone();
     $("mc").onclick = () => openSheet(`<h3>自分の色</h3>${colorPick("mc2", m.color)}<p class="err" id="ce"></p><div class="btns"><button class="sub" id="cx">やめる</button><button class="main" id="cok">決める</button></div>`, () => {
       $("cx").onclick = () => closeSheet();
@@ -507,7 +561,12 @@ ${isHost() ? `<button class="sub" id="mf">👪 家族の設定</button>` : ""}
         catch (x) { $("ce").textContent = errMsg(x); }
       };
     });
-    $("mo").onclick = async () => { if (confirm("ログアウトしますか？")) { closeSheet(); await F.logout(); } };
+    $("mo").onclick = async () => {
+      if (!confirm("ログアウトしますか？" + (F.pushMid() === S.me.mid ? "\n(このスマホへの通知も止まります)" : ""))) return;
+      closeSheet();
+      if (F.pushMid()) await F.pushOff();
+      await F.logout();
+    };
     $("mx").onclick = () => closeSheet();
   });
 }
@@ -565,7 +624,11 @@ async function quickAdd(t, btn) {
   const data = { title: t.name, date: S.sel, allDay: !!t.allDay, start: t.allDay ? "" : (t.start || ""), end: t.allDay ? "" : (t.end || ""),
     memo: "", author: S.me.mid, vis, viewers: viewersFor(vis, t.picks) };
   if (vis === "pick" && data.viewers.length === 1) { data.vis = "self"; }
-  try { await F.addEvent(data); toast(`${dayLabel(S.sel)}に「${t.name}」を入れました`); }
+  try {
+    const id = await F.addEvent(data);
+    if (t.remind && remindOk(t.remind, data.allDay)) saveRemind(id, data.allDay, t.remind).catch(x => console.warn(x));
+    toast(`${dayLabel(S.sel)}に「${t.name}」を入れました`);
+  }
   catch (x) { toast(errMsg(x)); if (btn) btn.disabled = false; }
 }
 
@@ -606,6 +669,7 @@ function editTag(i) {
 <label class="chk"><input type="checkbox" id="ga" ${t.allDay ? "checked" : ""}> 終日</label>
 <div class="row" id="gtime"><label>はじまり<input id="gs" type="time" step="300" value="${esc(t.start)}"></label><label>おわり<input id="ge" type="time" step="300" value="${esc(t.end)}"></label></div>
 <p class="small" id="gth">時間を入れなければ「終日」になります。</p>
+${bellRow("gb", !!t.allDay, t.remind && remindOk(t.remind, !!t.allDay) ? t.remind : remindDef(!!t.allDay))}
 ${child ? "" : `<div class="lbl">見せる相手</div>
 <div class="seg" id="gv">${Object.entries(VIS).map(([k, x]) => `<button type="button" data-v="${k}" class="${(t.vis || "all") === k ? "on" : ""}">${esc(k === "adults" ? adultsLabel() : x)}</button>`).join("")}</div>
 <div class="pick" id="gp" ${t.vis === "pick" ? "" : "hidden"}>${others.map(([id, m]) => `<label class="chk"><input type="checkbox" value="${id}" ${(t.picks || []).includes(id) ? "checked" : ""}><i class="dot" style="background:${m.color}"></i>${esc(m.name)}</label>`).join("")}<p class="small">あなたにはいつも見えます。</p></div>`}
@@ -613,7 +677,11 @@ ${child ? "" : `<div class="lbl">見せる相手</div>
 <div class="btns"><button type="button" class="sub" id="gc">やめる</button><button class="main" id="gok">保存</button></div>
 </form>`, () => {
     let vis = child ? "all" : (t.vis || "all");
-    const timeOn = () => { $("gtime").hidden = $("ga").checked; $("gth").hidden = $("ga").checked; };
+    let bellAll = !!t.allDay;
+    const timeOn = () => {
+      $("gtime").hidden = $("ga").checked; $("gth").hidden = $("ga").checked;
+      if (bellAll !== $("ga").checked) { bellAll = $("ga").checked; $("gb").innerHTML = remindOpts(bellAll, remindDef(bellAll)); }
+    };
     $("ga").onchange = timeOn; timeOn();
     if (!child) $("gv").onclick = ev => {
       const b = ev.target.closest("[data-v]"); if (!b) return;
@@ -631,7 +699,9 @@ ${child ? "" : `<div class="lbl">見せる相手</div>
       const picks = vis === "pick" ? [...$("gp").querySelectorAll("input:checked")].map(x => x.value) : [];
       if (vis === "pick" && !picks.length) { $("gx").textContent = "見せる人を1人以上えらんでください(自分だけなら「自分だけ」)"; return; }
       if (!name) { $("gx").textContent = "名前を入れてください"; return; }
-      const tag = { id: t.id || Math.random().toString(36).slice(2, 10), name, allDay, start: allDay ? "" : start, end: allDay ? "" : end, vis, picks };
+      // 時間を入れずに終日になったときは、終日のほうの「何分前」
+      const remind = remindOk($("gb").value, allDay) ? $("gb").value : remindDef(allDay);
+      const tag = { id: t.id || Math.random().toString(36).slice(2, 10), name, allDay, start: allDay ? "" : start, end: allDay ? "" : end, vis, picks, remind };
       const list = [...S.tags]; if (i >= 0) list[i] = tag; else list.push(tag);
       $("gok").disabled = true;
       try { await F.saveTags(S.me.mid, list); toast("保存しました"); setTimeout(showTags, 200); }
@@ -728,13 +798,13 @@ ${fresh.length || changed.length || gone.length ? `<div class="btns stick"><butt
         const v = val("c" + i); if (!v) return;
         const rec = { ...S.ical.done[x.h], s: x.sig, d: x.date };
         if (v === "keep") { base[x.h] = rec; return; }
-        ops.push({ set: [x.eid, { title: x.title, date: x.date, allDay: x.allDay, start: x.start, end: x.end, endDate: x.endDate || "" }], rec: [x.h, rec] }); nFix++;
+        ops.push({ set: [x.eid, { title: x.title, date: x.date, allDay: x.allDay, start: x.start, end: x.end, endDate: x.endDate || "" }], full: evOf(x.eid), rec: [x.h, rec] }); nFix++;
       });
       gone.forEach((x, i) => {
         const v = val("g" + i); if (!v) return;
         const rec = { ...S.ical.done[x.h], s: "gone" };
         if (v === "keep") { base[x.h] = rec; return; }
-        ops.push({ del: x.eid, rec: [x.h, { ...rec, e: "" }] }); nDel++;
+        ops.push({ del: x.eid, full: evOf(x.eid), rec: [x.h, { ...rec, e: "" }] }); nDel++;
       });
       $("iok").disabled = true; $("ie").textContent = "";
       try {
@@ -791,4 +861,91 @@ ${feeds.length ? `<ul class="fam">${feeds.map((f, i) => `<li><b>${esc(f.name)}</
       catch (x) { $("fe").textContent = errMsg(x); $("fok").disabled = false; }
     };
   });
+}
+
+
+/* ---------- 🔔 通知(v=11〜) ---------- */
+async function showNotify() {
+  // iPhone は、ホーム画面に追加して、そこから開いたときだけ通知が届く
+  if (isIos() && !isStandalone()) {
+    openSheet(`<h3>🔔 通知</h3>
+<p>iPhone で通知を受けるには、<b>ホーム画面に追加</b>して、そこから開いてね。</p>
+<ol class="steps">
+<li>Safari の下の <span class="ic">⬆︎</span>(共有)を押す</li>
+<li>「<b>ホーム画面に追加</b>」を押す</li>
+<li>ホーム画面にできた「カレンダー」から開く</li>
+<li>メニュー →「🔔 通知」→「このスマホで通知を受ける」</li>
+</ol>
+<p class="small">ログインし直す必要があります(名前とパスワード)。</p>
+<div class="btns"><button class="sub" id="nx">閉じる</button></div>`, () => { $("nx").onclick = () => closeSheet(); });
+    return;
+  }
+  const ok = await F.pushSupported();
+  const perm = window.Notification?.permission;
+  const on = ok && perm === "granted" && F.pushMid() === S.me.mid;
+  if (!on) {
+    const msg = !ok ? `<p class="err">このブラウザでは通知が使えません。${isIos() ? "iOS を 16.4 以降にしてください。" : "Chrome で開いてみてください。"}</p>`
+      : perm === "denied" ? `<p class="err">通知がブロックされています。スマホの設定で、このアプリ(またはブラウザ)の通知を「許可」にしてから、もう一度押してください。</p>` : "";
+    openSheet(`<h3>🔔 通知</h3>
+<p class="small">予定の前や毎朝に、スマホに知らせます。</p>
+${msg}
+${ok ? `<button class="main wide" id="non">🔔 このスマホで通知を受ける</button>
+<p class="small">押すと「通知を許可しますか？」と出るので、「許可」を押してね。</p>` : ""}
+<p class="err" id="ne"></p>
+<div class="btns"><button class="sub" id="nx">閉じる</button></div>`, () => {
+      $("nx").onclick = () => closeSheet();
+      if ($("non")) $("non").onclick = () => {
+        $("non").disabled = true; $("ne").textContent = "";
+        // 許可をたずねるのは、押したすぐあと(iPhone は、ほかのことを待ってからだと出ない)
+        Notification.requestPermission().then(async p => {
+          if (p !== "granted") { $("ne").textContent = "通知が許可されませんでした。スマホの設定で、通知を「許可」にしてください。"; $("non").disabled = false; return; }
+          try {
+            await F.pushOn(S.me.mid, deviceName());
+            if (F.pushMid() !== S.me.mid) throw new Error("push-no-token");
+            await F.saveNotify(S.me.mid, notifyData(S.notify));   // はじめてなら、はじめの値をしまう
+            toast("通知をオンにしました");
+            showNotify();
+          } catch (x) { console.warn(x); $("ne").textContent = "通知をオンにできませんでした。電波のいい所で、もう一度押してください(" + (x?.code || x?.message || "") + ")"; $("non").disabled = false; }
+        });
+      };
+    });
+    return;
+  }
+  const n = S.notify;
+  openSheet(`<h3>🔔 通知</h3>
+<div class="st">✅ このスマホに通知が届きます</div>
+<p class="small">スマホごとにオンにします。ほかのスマホやタブレットでも受けたいときは、そちらでもオンにしてね。</p>
+<div class="lbl">知らせること</div>
+<div class="nt">
+<label class="chk"><input type="checkbox" id="na" ${n.a ? "checked" : ""}><span>予定の前<small>何分前かは、予定ごとにえらべます</small></span></label>
+<label class="chk"><input type="checkbox" id="nb" ${n.b ? "checked" : ""}><span>毎朝のまとめ<small>きょうの予定。予定がない日は送りません</small></span></label>
+<label class="chk"><input type="checkbox" id="nc" ${n.c ? "checked" : ""}><span>家族が予定を足した・変えた・消したとき<small>あなたに見える予定だけ</small></span></label>
+</div>
+<label class="time">毎朝のまとめの時間<input type="time" id="nm" step="300" value="${esc(n.morning)}"></label>
+<div class="lbl">新しい予定の「何分前」(はじめの値)</div>
+<div class="row"><label>時間がある予定<select id="nt">${remindOpts(false, n.defTimed)}</select></label><label>終日の予定<select id="nd">${remindOpts(true, n.defAllDay)}</select></label></div>
+<p class="small">時間は、5分くらいおくれることがあります。</p>
+<p class="err" id="ne"></p>
+<div class="btns"><button class="del" id="noff">このスマホの通知をオフ</button><button class="main" id="nok">保存</button></div>
+<div class="btns"><button class="sub" id="nx">閉じる</button></div>`, () => {
+    $("nx").onclick = () => closeSheet();
+    $("noff").onclick = async () => {
+      if (!confirm("このスマホの通知をオフにしますか？\n(ほかのスマホは、そのままです)")) return;
+      $("noff").disabled = true;
+      await F.pushOff(); toast("このスマホの通知をオフにしました"); showNotify();
+    };
+    $("nok").onclick = async () => {
+      const morning = $("nm").value || "07:00";
+      const next = { ...S.notify, a: $("na").checked, b: $("nb").checked, c: $("nc").checked, morning, defTimed: $("nt").value, defAllDay: $("nd").value };
+      $("nok").disabled = true; $("ne").textContent = "";
+      try { await F.saveNotify(S.me.mid, notifyData(next)); S.notify = next; toast("保存しました"); closeSheet(); }
+      catch (x) { $("ne").textContent = errMsg(x); $("nok").disabled = false; }
+    };
+  });
+}
+/* しまう形。ev は、いま見える予定のぶんだけにする(消えた予定の分がたまらないように) */
+function notifyData(n) {
+  const ids = new Set(S.events.map(e => e.id));
+  const ev = Object.fromEntries(Object.entries(n.ev || {}).filter(([id]) => ids.has(id)).slice(0, 2000));
+  return { a: !!n.a, b: !!n.b, c: !!n.c, morning: n.morning || "07:00", defTimed: n.defTimed || "30", defAllDay: n.defAllDay || "p21", ev };
 }
