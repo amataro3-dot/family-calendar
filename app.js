@@ -1,4 +1,4 @@
-/* カレンダー(家族用) 画面(v=11)
+/* カレンダー(家族用) 画面(v=12)
    - ログイン → 月のカレンダー。日を押すとその日の予定。＋で予定を書く
    - 登録: ホストが「家族の設定」で名前・大人/子ども・色を用意 → 家族はログイン画面の「はじめて使う人」で自分の名前を押して、自分でパスワードを決める
    - 見せる相手: 大人は「家族みんな / ほかの大人の名前(=大人だけ) / 自分だけ / えらぶ」。子どもの予定はいつも家族みんな
@@ -9,13 +9,14 @@
    - 何日もつづく予定(v=9〜): endDate(おわりの日)。はじまりからおわりまで毎日出る
    - くり返す予定(v=9〜): repeat(day|week|month|year)・days(毎週の曜日)・until(いつまで)・skip(この日だけ消した日)
      何日もつづく予定とくり返しは、1つの予定でいっしょには使えない
+   - 時間は1分きざみ(v=12〜。前は5分きざみ)
    - 通知(v=11〜): 予定の前(見る人が一人ずつ、予定ごとに何分前かをえらぶ)・毎朝のまとめ・家族が予定を足した/変えた/消したとき。
      送るのは Cloudflare Worker family-notify(5分おき)。スマホごとに「🔔 通知」でオンにする。iPhone はホーム画面に追加したときだけ
    - 子どもの画面には、大人/子ども・見せる相手のしくみを一切出さない(欄・説明・見える人・しるし)
    - 直す・消すは、書いた本人だけ。ホストは「家族の設定」で家族を用意する・パスワードをリセット・外す */
-import * as F from "./fb.js?v=11";
-import * as I from "./iphone.js?v=11";
-import { holidayName } from "./holidays.js?v=11";
+import * as F from "./fb.js?v=12";
+import * as I from "./iphone.js?v=12";
+import { holidayName } from "./holidays.js?v=12";
 
 const COLORS = ["#e8664a", "#3b82c4", "#3a9d6a", "#d4a017", "#9b59b6", "#e05a9a", "#16a3a3", "#7a8a99"];
 const WD = ["日", "月", "火", "水", "木", "金", "土"];
@@ -456,7 +457,7 @@ function editEvent(e) {
 <div class="row"><label>日にち<input id="ed" type="date" required value="${esc(v.date)}"></label><label id="edl" ${v.endDate ? "" : "hidden"}>おわりの日<input id="ed2" type="date" value="${esc(v.endDate)}"></label></div>
 <label class="chk"><input type="checkbox" id="emd" ${v.endDate ? "checked" : ""}> 何日もつづく</label>
 <label class="chk"><input type="checkbox" id="ea" ${v.allDay ? "checked" : ""}> 終日</label>
-<div class="row" id="etime"><label><span id="esl">はじまり</span><input id="es" type="time" step="300" value="${esc(v.start)}"></label><label><span id="eel">おわり</span><input id="ee" type="time" step="300" value="${esc(v.end)}"></label></div>
+<div class="row" id="etime"><label><span id="esl">はじまり</span><input id="es" type="time" step="60" value="${esc(v.start)}"></label><label><span id="eel">おわり</span><input id="ee" type="time" step="60" value="${esc(v.end)}"></label></div>
 <label>くり返し<select id="er">${[["", "しない"], ["day", "毎日"], ["week", "毎週"], ["month", "毎月(同じ日)"], ["year", "毎年"]].map(([k, t]) => `<option value="${k}" ${k === rp ? "selected" : ""}>${t}</option>`).join("")}</select></label>
 <div id="erb" ${rp ? "" : "hidden"}>
 <div class="wd" id="ewd" ${rp === "week" ? "" : "hidden"}>${WD.map((w, i) => `<label><input type="checkbox" value="${i}" ${wdays.includes(i) ? "checked" : ""}><span class="${i === 0 ? "sun" : i === 6 ? "sat" : ""}">${w}</span></label>`).join("")}</div>
@@ -667,7 +668,7 @@ function editTag(i) {
 <form id="gf">
 <label>名前(予定のタイトルになります)<input id="gn" maxlength="30" required value="${esc(t.name)}" placeholder="例: バイト"></label>
 <label class="chk"><input type="checkbox" id="ga" ${t.allDay ? "checked" : ""}> 終日</label>
-<div class="row" id="gtime"><label>はじまり<input id="gs" type="time" step="300" value="${esc(t.start)}"></label><label>おわり<input id="ge" type="time" step="300" value="${esc(t.end)}"></label></div>
+<div class="row" id="gtime"><label>はじまり<input id="gs" type="time" step="60" value="${esc(t.start)}"></label><label>おわり<input id="ge" type="time" step="60" value="${esc(t.end)}"></label></div>
 <p class="small" id="gth">時間を入れなければ「終日」になります。</p>
 ${bellRow("gb", !!t.allDay, t.remind && remindOk(t.remind, !!t.allDay) ? t.remind : remindDef(!!t.allDay))}
 ${child ? "" : `<div class="lbl">見せる相手</div>
@@ -921,7 +922,7 @@ ${ok ? `<button class="main wide" id="non">🔔 このスマホで通知を受�
 <label class="chk"><input type="checkbox" id="nb" ${n.b ? "checked" : ""}><span>毎朝のまとめ<small>きょうの予定。予定がない日は送りません</small></span></label>
 <label class="chk"><input type="checkbox" id="nc" ${n.c ? "checked" : ""}><span>家族が予定を足した・変えた・消したとき<small>あなたに見える予定だけ</small></span></label>
 </div>
-<label class="time">毎朝のまとめの時間<input type="time" id="nm" step="300" value="${esc(n.morning)}"></label>
+<label class="time">毎朝のまとめの時間<input type="time" id="nm" step="60" value="${esc(n.morning)}"></label>
 <div class="lbl">新しい予定の「何分前」(はじめの値)</div>
 <div class="row"><label>時間がある予定<select id="nt">${remindOpts(false, n.defTimed)}</select></label><label>終日の予定<select id="nd">${remindOpts(true, n.defAllDay)}</select></label></div>
 <p class="small">時間は、5分くらいおくれることがあります。</p>
