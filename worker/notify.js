@@ -9,7 +9,7 @@
      5分おきには「変わった予定」と feed だけ読む)。同じ通知を2回送らないように、送ったものも sys/notify に残す
    - 時間は日本時間(UTC+9、夏時間なし)
    - 直したら Cloudflare → Workers → family-notify →「コードを編集」に貼って「デプロイ」
-     スマホで貼るときは、1行にちぢめた notify.min.js を貼る(長いコードを貼ると、エディタが字下げを足してくずれることがある)
+     スマホで貼るときは、ちぢめた notify.min.js を1行ずつ(3回に分けて)貼る(長いコードを貼ると、エディタが字下げを足してくずれる・固まる)
      作り方: npx esbuild worker/notify.js --minify --format=esm --target=es2020 --charset=utf8 で出して、中の改行を \n にする */
 
 const SITE = "https://calendar.muddys-games.com/";
