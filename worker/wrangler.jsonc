@@ -1,0 +1,12 @@
+// 通知の係(Cloudflare Worker「family-notify」)の設定(v=11〜)
+// Cloudflare の family-notify は GitHub(このリポジトリの main)とつないである。
+// worker/ の中を直して main に上げると、Cloudflare が自動でデプロイする(ルートディレクトリ: worker、デプロイコマンド: npx wrangler deploy)
+// 鍵(SA_KEY)は Cloudflare の「変数とシークレット」にだけ入れる。ここには書かない(デプロイしても消えない)
+{
+  "name": "family-notify",
+  "main": "notify.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "triggers": { "crons": ["*/5 * * * *"] },   // 5分おき
+  "observability": { "enabled": true }        // ログを見られるようにする
+}
