@@ -23,6 +23,23 @@ const CONFIG = {
 };
 
 const app = initializeApp(CONFIG);
+
+/* App Check(v=10〜): 本物のページ(calendar.muddys-games.com)からのアクセスだというしるしをつける。
+   reCAPTCHA Enterprise。サイトキーは公開してよいもの。
+   Firestore と Authentication の「適用」は、数日ようすを見てから(Firebase → App Check → API)。
+   読みこみに失敗しても、カレンダーはそのまま使えるようにする(適用する前は、なくても入れる) */
+const APP_CHECK_KEY = "6LfzvDwuAAAAAB3fKuw3so-o0PPpnUfb0oBaasr2";
+try {
+  const { initializeAppCheck, ReCaptchaEnterpriseProvider } =
+    await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-app-check.js");
+  initializeAppCheck(app, {
+    provider: new ReCaptchaEnterpriseProvider(APP_CHECK_KEY),
+    isTokenAutoRefreshEnabled: true   // 1時間で切れるので、自動で新しくする
+  });
+} catch (e) {
+  console.warn("App Check を始められませんでした", e);
+}
+
 export const auth = getAuth(app);   // ログインはスマホに覚えさせる(ログアウトを押すまで)
 export const db = getFirestore(app);
 

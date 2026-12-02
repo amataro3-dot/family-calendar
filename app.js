@@ -11,9 +11,9 @@
      何日もつづく予定とくり返しは、1つの予定でいっしょには使えない
    - 子どもの画面には、大人/子ども・見せる相手のしくみを一切出さない(欄・説明・見える人・しるし)
    - 直す・消すは、書いた本人だけ。ホストは「家族の設定」で家族を用意する・パスワードをリセット・外す */
-import * as F from "./fb.js?v=9";
-import * as I from "./iphone.js?v=9";
-import { holidayName } from "./holidays.js?v=9";
+import * as F from "./fb.js?v=10";
+import * as I from "./iphone.js?v=10";
+import { holidayName } from "./holidays.js?v=10";
 
 const COLORS = ["#e8664a", "#3b82c4", "#3a9d6a", "#d4a017", "#9b59b6", "#e05a9a", "#16a3a3", "#7a8a99"];
 const WD = ["日", "月", "火", "水", "木", "金", "土"];
