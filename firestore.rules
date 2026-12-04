@@ -1,5 +1,5 @@
 rules_version = '2';
-// カレンダー(家族用)のルール v=11(Firebase → Firestore Database → ルール に貼って「公開」)
+// カレンダー(家族用)のルール v=13(Firebase → Firestore Database → ルール に貼って「公開」)
 // - config/family: 家族の名前・大人/子ども・色。メンバーだけ読める。最初の1回だけ、作った人がホストになる
 // - config/public: { ready }。家族がもうあるか。だれでも読める
 // - users/{uid}:   ログインした人 → 家族の番号(mid)。自分のだけ読める
