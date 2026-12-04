@@ -1,4 +1,4 @@
-/* カレンダー(家族用) 画面(v=12)
+/* カレンダー(家族用) 画面(v=13)
    - ログイン → 月のカレンダー。日を押すとその日の予定。＋で予定を書く
    - 登録: ホストが「家族の設定」で名前・大人/子ども・色を用意 → 家族はログイン画面の「はじめて使う人」で自分の名前を押して、自分でパスワードを決める
    - 見せる相手: 大人は「家族みんな / ほかの大人の名前(=大人だけ) / 自分だけ / えらぶ」。子どもの予定はいつも家族みんな
@@ -10,15 +10,21 @@
    - くり返す予定(v=9〜): repeat(day|week|month|year)・days(毎週の曜日)・until(いつまで)・skip(この日だけ消した日)
      何日もつづく予定とくり返しは、1つの予定でいっしょには使えない
    - 時間は1分きざみ(v=12〜。前は5分きざみ)
+   - 名前の〇(v=13〜): 月のカレンダーは、名前の1文字目の〇(その人の色、1日に1人1つ)。その日の一覧の左にも〇
+   - 予定の色(v=13〜): 自分の予定だけ、自分の画面で色をえらべる(一覧の左の線)。家族の画面では、いつもその人の色。タグにも色
    - 通知(v=11〜): 予定の前(見る人が一人ずつ、予定ごとに何分前かをえらぶ)・毎朝のまとめ・家族が予定を足した/変えた/消したとき。
      送るのは Cloudflare Worker family-notify(5分おき)。スマホごとに「🔔 通知」でオンにする。iPhone はホーム画面に追加したときだけ
    - 子どもの画面には、大人/子ども・見せる相手のしくみを一切出さない(欄・説明・見える人・しるし)
    - 直す・消すは、書いた本人だけ。ホストは「家族の設定」で家族を用意する・パスワードをリセット・外す */
-import * as F from "./fb.js?v=12";
-import * as I from "./iphone.js?v=12";
-import { holidayName } from "./holidays.js?v=12";
+import * as F from "./fb.js?v=13";
+import * as I from "./iphone.js?v=13";
+import { holidayName } from "./holidays.js?v=13";
 
 const COLORS = ["#e8664a", "#3b82c4", "#3a9d6a", "#d4a017", "#9b59b6", "#e05a9a", "#16a3a3", "#7a8a99"];
+/* 予定の色(v=13〜。自分の画面だけ)。"" = 自分の色。家族の色(COLORS)とはべつの並び。ルール(firestore.rules)と同じ */
+const EVC = [["", "自分の色"], ["red", "赤", "#e53935"], ["orange", "オレンジ", "#f57c00"], ["yellow", "黄", "#f2c200"], ["lime", "黄緑", "#7cb342"],
+  ["sky", "水色", "#29a8e0"], ["purple", "紫", "#8e44ad"], ["pink", "ピンク", "#e84a8a"], ["brown", "茶", "#795548"], ["black", "黒", "#333333"]];
+const evHex = k => (EVC.find(c => c[0] === k && k) || [])[2] || "";
 const WD = ["日", "月", "火", "水", "木", "金", "土"];
 const VIS = { all: "家族みんな", adults: "大人だけ", self: "自分だけ", pick: "えらぶ" };
 const ROLE = { host: "ホスト", adult: "大人", child: "子ども" };
@@ -305,6 +311,17 @@ function whenText(e) {
 const spanNote = e => e.endDate ? `${md(e.date)}〜${md(e.endDate)}` : RP[e.repeat] ? "🔁 " + repeatLabel(e) : "";
 const colorOf = mid => mem(mid)?.color || "#aaa";
 const nameOf = mid => mem(mid)?.name || "(いない人)";
+/* 名前の1文字目(v=13〜) */
+const iniOf = mid => Array.from((mem(mid)?.name || "?").trim())[0] || "?";
+const ini = (mid, cls) => `<i class="ini${cls ? " " + cls : ""}" style="background:${colorOf(mid)}">${esc(iniOf(mid))}</i>`;
+/* 一覧の左の線の色: 自分の予定はえらんだ色(なければ自分の色)、ほかの人の予定はその人の色 */
+const lineOf = e => (e.author === S.me.mid && evHex(e.color)) || colorOf(e.author);
+/* 予定の色をえらぶ欄 */
+function evColorPick(name, sel) {
+  const me = S.me.mid;
+  return `<div class="colors evc">${EVC.map(([k, t, h]) => `<label><input type="radio" name="${name}" value="${k}" ${k === (sel || "") ? "checked" : ""}>${k ? `<span style="background:${h}"></span>` : `<span class="ini" style="background:${colorOf(me)}">${esc(iniOf(me))}</span>`}<small>${t}</small></label>`).join("")}</div>`;
+}
+const pickedColor = name => (document.querySelector(`input[name="${name}"]:checked`) || {}).value || "";
 
 function visLabel(e) {
   if (e.vis === "all" || isChild()) return "";   // 子どもには見せる相手のしるしを出さない
@@ -345,8 +362,10 @@ function render() {
     const k = ymd(d), evs = eventsOn(k);
     const hol = holidayName(k);
     const cls = ["d", d.getMonth() !== mo && "out", k === today && "today", k === S.sel && "sel", (d.getDay() === 0 || hol) && "sun", d.getDay() === 6 && !hol && "sat"].filter(Boolean).join(" ");
-    const dots = evs.slice(0, 4).map(e => `<i style="background:${colorOf(e.author)}"></i>`).join("") + (evs.length > 4 ? `<b>+</b>` : "");
-    cells += `<button class="${cls}" data-d="${k}"${hol ? ` title="${hol}"` : ""}><span class="n">${d.getDate()}</span><span class="dots">${dots}</span></button>`;
+    const ids = new Set(evs.map(e => e.author));   // 1日に1人1つ。家族の並びの順
+    const who = [...Object.keys(members()).filter(id => ids.has(id)), ...[...ids].filter(id => !mem(id))];
+    const dots = who.slice(0, 4).map(a => ini(a)).join("") + (who.length > 4 ? `<b>+</b>` : "");
+    cells += `<button class="${cls}" data-d="${k}"${hol ? ` title="${hol}"` : ""}><span class="n">${d.getDate()}</span><span class="inis">${dots}</span></button>`;
     if (i === 34 && new Date(y, mo, 1 - m.getDay() + 35).getMonth() !== mo) break;   // 5週で足りる月は5週
   }
   const meM = mem(S.me.mid) || {};
@@ -362,11 +381,11 @@ function render() {
 <div class="grid" id="grid">${cells}</div>
 <section class="day">
  <h2>${dayLabel(S.sel)}${holidayName(S.sel) ? ` <span class="hol">${holidayName(S.sel)}</span>` : ""}</h2>
- <div class="tags">${S.tags.map((t, i) => `<button class="tag" data-tag="${i}">🏷 ${esc(t.name)}${t.allDay ? "" : `<small>${esc(t.start)}${t.end ? "〜" + esc(t.end) : ""}</small>`}</button>`).join("")}<button class="tag new" id="tagset">${S.tags.length ? "＋" : "🏷 タグを作る"}</button></div>
- ${list.length ? `<ul class="evs">${list.map(e => `<li data-id="${e.id}" style="--c:${colorOf(e.author)}">
-  <span class="t">${esc(timeLabel(e, S.sel))}</span>
+ <div class="tags">${S.tags.map((t, i) => `<button class="tag" data-tag="${i}">${evHex(t.color) ? `<i class="dot" style="background:${evHex(t.color)};margin:0"></i>` : "🏷"} ${esc(t.name)}${t.allDay ? "" : `<small>${esc(t.start)}${t.end ? "〜" + esc(t.end) : ""}</small>`}</button>`).join("")}<button class="tag new" id="tagset">${S.tags.length ? "＋" : "🏷 タグを作る"}</button></div>
+ ${list.length ? `<ul class="evs">${list.map(e => `<li data-id="${e.id}" style="--c:${lineOf(e)}">
+  ${ini(e.author, "big")}<span class="t">${esc(timeLabel(e, S.sel))}</span>
   <span class="ti">${esc(e.title)}</span>
-  <span class="by">${esc(nameOf(e.author))}${spanNote(e) ? "・" + esc(spanNote(e)) : ""}${visLabel(e) ? ` <em>${esc(visLabel(e))}</em>` : ""}</span>
+  <span class="by">${esc(spanNote(e))}${visLabel(e) ? ` <em>${esc(visLabel(e))}</em>` : ""}</span>
  </li>`).join("")}</ul>` : `<p class="empty">予定はありません</p>`}
 </section>
 <button class="fab" id="add" aria-label="予定を書く">＋</button>`;
@@ -403,7 +422,7 @@ function swipe(el) {
 
 /* ---------- 予定を見る(ほかの人の予定) ---------- */
 function showEvent(e) {
-  openSheet(`<h3><i class="dot" style="background:${colorOf(e.author)}"></i>${esc(e.title)}</h3>
+  openSheet(`<h3>${ini(e.author, "big")}${esc(e.title)}</h3>
 <p class="meta">${esc(whenText(e))}</p>
 ${bellRow("vb", !!e.allDay, remindOf(e))}
 ${e.memo ? `<p class="memo">${esc(e.memo)}</p>` : ""}
@@ -420,7 +439,7 @@ ${e.memo ? `<p class="memo">${esc(e.memo)}</p>` : ""}
 
 /* くり返す予定を押したとき(自分の予定) */
 function repeatMenu(e, day) {
-  openSheet(`<h3><i class="dot" style="background:${colorOf(e.author)}"></i>${esc(e.title)}</h3>
+  openSheet(`<h3>${ini(e.author, "big")}${esc(e.title)}</h3>
 <p class="meta">${esc(dayLabel(day))} ${esc(timeLabel(e))}<br>🔁 ${esc(repeatLabel(e))}(${esc(repeatSpan(e))})</p>
 ${e.memo ? `<p class="memo">${esc(e.memo)}</p>` : ""}
 <div class="menu">
@@ -447,13 +466,15 @@ ${e.memo ? `<p class="memo">${esc(e.memo)}</p>` : ""}
 /* ---------- 予定を書く・直す ---------- */
 function editEvent(e) {
   const child = isChild();
-  const v = { title: "", date: S.sel, allDay: false, start: "", end: "", memo: "", vis: "all", viewers: [], endDate: "", repeat: "", days: [], until: "", skip: [], ...(e || {}) };
+  const v = { title: "", color: "", date: S.sel, allDay: false, start: "", end: "", memo: "", vis: "all", viewers: [], endDate: "", repeat: "", days: [], until: "", skip: [], ...(e || {}) };
   const rp = RP[v.repeat] ? v.repeat : "";
   const wdays = rp === "week" ? weekDays(v) : [parse(v.date).getDay()];
   const others = Object.entries(members()).filter(([id]) => id !== S.me.mid);
   openSheet(`<h3>${e ? "予定を直す" : "予定を書く"}</h3>
 <form id="ef">
 <label>タイトル<input id="et" maxlength="100" required value="${esc(v.title)}"></label>
+<div class="lbl">予定の色(あなたの画面だけ)</div>${evColorPick("ecol", v.color)}
+<p class="small">家族の画面では、いつもあなたの色です。</p>
 <div class="row"><label>日にち<input id="ed" type="date" required value="${esc(v.date)}"></label><label id="edl" ${v.endDate ? "" : "hidden"}>おわりの日<input id="ed2" type="date" value="${esc(v.endDate)}"></label></div>
 <label class="chk"><input type="checkbox" id="emd" ${v.endDate ? "checked" : ""}> 何日もつづく</label>
 <label class="chk"><input type="checkbox" id="ea" ${v.allDay ? "checked" : ""}> 終日</label>
@@ -524,7 +545,7 @@ ${child ? "" : `<div class="lbl">見せる相手</div>
       if (repeat && $("eu").checked && !until) { $("ex").textContent = "いつまでかを入れてください(ずっとなら「いつまでか決める」を外す)"; return; }
       if (until && until < date) { $("ex").textContent = "「いつまで」が、日にちより前です"; return; }
       const skip = repeat && RP[v.repeat] ? (v.skip || []).filter(d => d >= date) : [];
-      const data = { title: $("et").value.trim(), date, allDay, start, end, memo: $("em").value.trim(), author: S.me.mid, vis, viewers, endDate, repeat, days, until, skip };
+      const data = { title: $("et").value.trim(), date, allDay, start, end, memo: $("em").value.trim(), author: S.me.mid, vis, viewers, endDate, repeat, days, until, skip, color: pickedColor("ecol") };
       if (!data.title) { $("ex").textContent = "タイトルを入れてください"; return; }
       $("eok").disabled = true;
       try {
@@ -623,7 +644,7 @@ async function quickAdd(t, btn) {
   if (btn) btn.disabled = true;
   const vis = isChild() ? "all" : (t.vis || "all");
   const data = { title: t.name, date: S.sel, allDay: !!t.allDay, start: t.allDay ? "" : (t.start || ""), end: t.allDay ? "" : (t.end || ""),
-    memo: "", author: S.me.mid, vis, viewers: viewersFor(vis, t.picks) };
+    memo: "", author: S.me.mid, vis, viewers: viewersFor(vis, t.picks), color: evHex(t.color) ? t.color : "" };
   if (vis === "pick" && data.viewers.length === 1) { data.vis = "self"; }
   try {
     const id = await F.addEvent(data);
@@ -644,7 +665,7 @@ function tagVis(t) {
 function showTags() {
   openSheet(`<h3>🏷 タグ</h3>
 <p class="small">よく入れる予定を、タグにしておけます。日を押して、その日の上のタグを押すと、すぐ予定に入ります。</p>
-${S.tags.length ? `<ul class="fam">${S.tags.map((t, i) => `<li><b>${esc(t.name)}</b><small>${esc(tagTime(t))}${tagVis(t) ? "・" + esc(tagVis(t)) : ""}</small>
+${S.tags.length ? `<ul class="fam">${S.tags.map((t, i) => `<li>${evHex(t.color) ? `<i class="dot" style="background:${evHex(t.color)}"></i>` : ""}<b>${esc(t.name)}</b><small>${esc(tagTime(t))}${tagVis(t) ? "・" + esc(tagVis(t)) : ""}</small>
 <span class="fb"><button class="mini" data-te="${i}">直す</button><button class="mini del" data-td="${i}">消す</button></span></li>`).join("")}</ul>` : `<p class="empty">まだタグがありません</p>`}
 <p class="err" id="te"></p>
 <div class="btns"><button class="sub" id="tx">閉じる</button><button class="main" id="tn">＋ タグを作る</button></div>`, sh => {
@@ -667,6 +688,7 @@ function editTag(i) {
   openSheet(`<h3>${i >= 0 ? "タグを直す" : "タグを作る"}</h3>
 <form id="gf">
 <label>名前(予定のタイトルになります)<input id="gn" maxlength="30" required value="${esc(t.name)}" placeholder="例: バイト"></label>
+<div class="lbl">予定の色(あなたの画面だけ)</div>${evColorPick("gcol", t.color)}
 <label class="chk"><input type="checkbox" id="ga" ${t.allDay ? "checked" : ""}> 終日</label>
 <div class="row" id="gtime"><label>はじまり<input id="gs" type="time" step="60" value="${esc(t.start)}"></label><label>おわり<input id="ge" type="time" step="60" value="${esc(t.end)}"></label></div>
 <p class="small" id="gth">時間を入れなければ「終日」になります。</p>
@@ -702,7 +724,7 @@ ${child ? "" : `<div class="lbl">見せる相手</div>
       if (!name) { $("gx").textContent = "名前を入れてください"; return; }
       // 時間を入れずに終日になったときは、終日のほうの「何分前」
       const remind = remindOk($("gb").value, allDay) ? $("gb").value : remindDef(allDay);
-      const tag = { id: t.id || Math.random().toString(36).slice(2, 10), name, allDay, start: allDay ? "" : start, end: allDay ? "" : end, vis, picks, remind };
+      const tag = { id: t.id || Math.random().toString(36).slice(2, 10), name, allDay, start: allDay ? "" : start, end: allDay ? "" : end, vis, picks, remind, color: pickedColor("gcol") };
       const list = [...S.tags]; if (i >= 0) list[i] = tag; else list.push(tag);
       $("gok").disabled = true;
       try { await F.saveTags(S.me.mid, list); toast("保存しました"); setTimeout(showTags, 200); }

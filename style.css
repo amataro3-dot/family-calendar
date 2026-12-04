@@ -39,7 +39,7 @@ a{color:var(--ac)}
 .week span{text-align:center;font-size:12px;color:var(--sub);padding:2px 0}
 .sun{color:var(--sun)!important}.sat{color:var(--sat)!important}
 .grid{gap:3px}
-.d{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;height:58px;padding:5px 0 0;border-radius:10px;background:var(--card)}
+.d{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;height:66px;padding:5px 0 0;border-radius:10px;background:var(--card)}
 .d .n{font-size:15px;line-height:1.2;width:26px;height:26px;display:flex;align-items:center;justify-content:center;border-radius:50%}
 .d.out{opacity:.35}
 .d.today .n{background:var(--ac);color:#fff;font-weight:700}
@@ -53,10 +53,11 @@ a{color:var(--ac)}
 .day h2 .hol{font-size:14px;font-weight:600;color:var(--sun);margin-left:4px}
 .empty{color:var(--sub);font-size:14px;margin:4px}
 .evs{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
-.evs li{background:var(--card);border-radius:12px;padding:10px 12px 10px 16px;border-left:6px solid var(--c);display:grid;grid-template-columns:auto 1fr;column-gap:10px;cursor:pointer;box-shadow:0 1px 3px #0001}
+.evs li{background:var(--card);border-radius:12px;padding:10px 12px 10px 12px;border-left:6px solid var(--c);display:grid;grid-template-columns:auto auto 1fr;column-gap:10px;cursor:pointer;box-shadow:0 1px 3px #0001}
 .evs .t{font-size:13px;color:var(--sub);white-space:nowrap;padding-top:2px}
 .evs .ti{font-weight:700;word-break:break-word}
-.evs .by{grid-column:2;font-size:12px;color:var(--sub)}
+.evs .by{grid-column:3;font-size:12px;color:var(--sub)}
+.evs .by:empty{display:none}
 .evs .by em{font-style:normal;margin-left:6px;background:#f1ede6;border-radius:6px;padding:0 6px}
 
 .fab{position:fixed;right:max(18px,calc(50% - 262px));bottom:calc(22px + env(safe-area-inset-bottom));width:60px;height:60px;border-radius:50%;background:var(--ac);color:#fff;font-size:32px;line-height:1;padding:0;box-shadow:0 4px 12px #0004}
@@ -145,3 +146,17 @@ select{font:inherit;font-size:14px;padding:8px 6px;border:1px solid var(--bd);bo
 .steps{margin:6px 0;padding-left:22px}.steps li{margin:8px 0}
 .ic{display:inline-block;border:1px solid var(--bd);background:#fff;border-radius:6px;padding:0 6px;font-size:14px}
 label.time input{width:auto;display:block}
+
+/* 名前の〇(v=13〜) */
+.ini{flex:none;width:16px;height:16px;border-radius:50%;color:#fff;font-style:normal;font-size:10px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;line-height:1}
+.ini.big{width:24px;height:24px;font-size:13px}
+.d .inis{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:2px;width:36px;margin-top:3px}
+.d .inis b{font-size:10px;color:var(--sub);line-height:1}
+.evs li>.ini{grid-row:span 2;align-self:center}
+.sheet h3 .ini{margin-right:6px}
+/* 予定の色をえらぶ欄(v=13〜) */
+.colors.evc{gap:6px 4px}
+.colors.evc label{display:flex;flex-direction:column;align-items:center;width:54px}
+.colors.evc span{width:34px;height:34px}
+.colors.evc span.ini{display:flex;font-size:14px}
+.colors.evc small{font-size:11px;color:var(--sub);margin-top:2px;white-space:nowrap}

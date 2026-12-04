@@ -14,6 +14,7 @@ rules_version = '2';
 //                  子どもの予定は、家族全員に見せないと書けない
 //                  v=9〜: endDate(何日もつづく)・repeat/days/until/skip(くり返す)を足した。前の予定(これらがない)もそのまま使える
 //                  何日もつづく予定とくり返しは、いっしょに使えない
+//                  v=13〜: color(予定の色。書いた人の画面だけで使う)を足した
 // - notify/{mid}:  通知の設定(v=11〜)。本人だけ読み書き
 // - push/{mid}:    通知を送るスマホ(FCM のトークン)(v=11〜)。本人だけ読み書き
 // - feed/{id}:     家族が予定を足した・変えた・消した記録(v=11〜)。自分の名前で書くだけ。だれも読めない
@@ -144,7 +145,7 @@ service cloud.firestore {
     match /events/{id} {
       function valid(d) {
         return d.keys().hasOnly(['title', 'date', 'allDay', 'start', 'end', 'memo', 'author', 'vis', 'viewers', 'createdAt', 'updatedAt',
-                                 'endDate', 'repeat', 'days', 'until', 'skip'])
+                                 'endDate', 'repeat', 'days', 'until', 'skip', 'color'])
           && d.title is string && d.title.size() > 0 && d.title.size() <= 100
           && d.date is string && d.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
           && d.allDay is bool
@@ -162,6 +163,8 @@ service cloud.firestore {
           && (d.get('until', '') == '' || d.get('until', '').matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))
           && d.get('skip', []) is list && d.get('skip', []).size() <= 300
           && (d.get('endDate', '') == '' || d.get('repeat', '') == '')
+          // 予定の色(v=13〜。書いた人の画面だけで使う)。app.js の EVC と同じ
+          && d.get('color', '') in ['', 'red', 'orange', 'yellow', 'lime', 'sky', 'purple', 'pink', 'brown', 'black']
           && d.viewers is list && d.viewers.size() >= 1 && d.viewers.size() <= 20
           && d.author == me().mid
           && me().mid in d.viewers
