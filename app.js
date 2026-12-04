@@ -1,4 +1,4 @@
-/* カレンダー(家族用) 画面(v=13)
+/* カレンダー(家族用) 画面(v=14)
    - ログイン → 月のカレンダー。日を押すとその日の予定。＋で予定を書く
    - 登録: ホストが「家族の設定」で名前・大人/子ども・色を用意 → 家族はログイン画面の「はじめて使う人」で自分の名前を押して、自分でパスワードを決める
    - 見せる相手: 大人は「家族みんな / ほかの大人の名前(=大人だけ) / 自分だけ / えらぶ」。子どもの予定はいつも家族みんな
@@ -11,14 +11,15 @@
      何日もつづく予定とくり返しは、1つの予定でいっしょには使えない
    - 時間は1分きざみ(v=12〜。前は5分きざみ)
    - 名前の〇(v=13〜): 月のカレンダーは、名前の1文字目の〇(その人の色、1日に1人1つ)。その日の一覧の左にも〇
-   - 予定の色(v=13〜): 自分の予定だけ、自分の画面で色をえらべる(一覧の左の線)。家族の画面では、いつもその人の色。タグにも色
+   - 予定の色(v=13〜): 自分の予定だけ、自分の画面で色をえらべる。家族の画面では、いつもその人の色。タグにも色
+     v=14〜: 色は自分の「〇」に出す(月のカレンダーは色ごとに〇を分ける、一覧の〇も予定の色)。一覧の左の線は人の色にもどした
    - 通知(v=11〜): 予定の前(見る人が一人ずつ、予定ごとに何分前かをえらぶ)・毎朝のまとめ・家族が予定を足した/変えた/消したとき。
      送るのは Cloudflare Worker family-notify(5分おき)。スマホごとに「🔔 通知」でオンにする。iPhone はホーム画面に追加したときだけ
    - 子どもの画面には、大人/子ども・見せる相手のしくみを一切出さない(欄・説明・見える人・しるし)
    - 直す・消すは、書いた本人だけ。ホストは「家族の設定」で家族を用意する・パスワードをリセット・外す */
-import * as F from "./fb.js?v=13";
-import * as I from "./iphone.js?v=13";
-import { holidayName } from "./holidays.js?v=13";
+import * as F from "./fb.js?v=14";
+import * as I from "./iphone.js?v=14";
+import { holidayName } from "./holidays.js?v=14";
 
 const COLORS = ["#e8664a", "#3b82c4", "#3a9d6a", "#d4a017", "#9b59b6", "#e05a9a", "#16a3a3", "#7a8a99"];
 /* 予定の色(v=13〜。自分の画面だけ)。"" = 自分の色。家族の色(COLORS)とはべつの並び。ルール(firestore.rules)と同じ */
@@ -313,9 +314,11 @@ const colorOf = mid => mem(mid)?.color || "#aaa";
 const nameOf = mid => mem(mid)?.name || "(いない人)";
 /* 名前の1文字目(v=13〜) */
 const iniOf = mid => Array.from((mem(mid)?.name || "?").trim())[0] || "?";
-const ini = (mid, cls) => `<i class="ini${cls ? " " + cls : ""}" style="background:${colorOf(mid)}">${esc(iniOf(mid))}</i>`;
-/* 一覧の左の線の色: 自分の予定はえらんだ色(なければ自分の色)、ほかの人の予定はその人の色 */
-const lineOf = e => (e.author === S.me.mid && evHex(e.color)) || colorOf(e.author);
+const ini = (mid, cls, bg) => `<i class="ini${cls ? " " + cls : ""}" style="background:${bg || colorOf(mid)}">${esc(iniOf(mid))}</i>`;
+/* 予定の〇の色: 自分の予定はえらんだ色(なければ自分の色)、ほかの人の予定はその人の色(v=14〜) */
+const evColor = e => (e.author === S.me.mid && evHex(e.color)) || colorOf(e.author);
+/* 色がいくつかあるときは、〇を同じ大きさに分ける(v=14〜) */
+const splitBg = cols => cols.length < 2 ? cols[0] : `conic-gradient(${cols.map((c, i) => `${c} ${i * 100 / cols.length}% ${(i + 1) * 100 / cols.length}%`).join(",")})`;
 /* 予定の色をえらぶ欄 */
 function evColorPick(name, sel) {
   const me = S.me.mid;
@@ -364,7 +367,8 @@ function render() {
     const cls = ["d", d.getMonth() !== mo && "out", k === today && "today", k === S.sel && "sel", (d.getDay() === 0 || hol) && "sun", d.getDay() === 6 && !hol && "sat"].filter(Boolean).join(" ");
     const ids = new Set(evs.map(e => e.author));   // 1日に1人1つ。家族の並びの順
     const who = [...Object.keys(members()).filter(id => ids.has(id)), ...[...ids].filter(id => !mem(id))];
-    const dots = who.slice(0, 4).map(a => ini(a)).join("") + (who.length > 4 ? `<b>+</b>` : "");
+    const mine = [...new Set(evs.filter(e => e.author === S.me.mid).map(evColor))];   // 自分の〇は予定の色で分ける
+    const dots = who.slice(0, 4).map(a => ini(a, "", a === S.me.mid ? splitBg(mine) : "")).join("") + (who.length > 4 ? `<b>+</b>` : "");
     cells += `<button class="${cls}" data-d="${k}"${hol ? ` title="${hol}"` : ""}><span class="n">${d.getDate()}</span><span class="inis">${dots}</span></button>`;
     if (i === 34 && new Date(y, mo, 1 - m.getDay() + 35).getMonth() !== mo) break;   // 5週で足りる月は5週
   }
@@ -382,8 +386,8 @@ function render() {
 <section class="day">
  <h2>${dayLabel(S.sel)}${holidayName(S.sel) ? ` <span class="hol">${holidayName(S.sel)}</span>` : ""}</h2>
  <div class="tags">${S.tags.map((t, i) => `<button class="tag" data-tag="${i}">${evHex(t.color) ? `<i class="dot" style="background:${evHex(t.color)};margin:0"></i>` : "🏷"} ${esc(t.name)}${t.allDay ? "" : `<small>${esc(t.start)}${t.end ? "〜" + esc(t.end) : ""}</small>`}</button>`).join("")}<button class="tag new" id="tagset">${S.tags.length ? "＋" : "🏷 タグを作る"}</button></div>
- ${list.length ? `<ul class="evs">${list.map(e => `<li data-id="${e.id}" style="--c:${lineOf(e)}">
-  ${ini(e.author, "big")}<span class="t">${esc(timeLabel(e, S.sel))}</span>
+ ${list.length ? `<ul class="evs">${list.map(e => `<li data-id="${e.id}" style="--c:${colorOf(e.author)}">
+  ${ini(e.author, "big", evColor(e))}<span class="t">${esc(timeLabel(e, S.sel))}</span>
   <span class="ti">${esc(e.title)}</span>
   <span class="by">${esc(spanNote(e))}${visLabel(e) ? ` <em>${esc(visLabel(e))}</em>` : ""}</span>
  </li>`).join("")}</ul>` : `<p class="empty">予定はありません</p>`}
@@ -422,7 +426,7 @@ function swipe(el) {
 
 /* ---------- 予定を見る(ほかの人の予定) ---------- */
 function showEvent(e) {
-  openSheet(`<h3>${ini(e.author, "big")}${esc(e.title)}</h3>
+  openSheet(`<h3>${ini(e.author, "big", evColor(e))}${esc(e.title)}</h3>
 <p class="meta">${esc(whenText(e))}</p>
 ${bellRow("vb", !!e.allDay, remindOf(e))}
 ${e.memo ? `<p class="memo">${esc(e.memo)}</p>` : ""}
@@ -439,7 +443,7 @@ ${e.memo ? `<p class="memo">${esc(e.memo)}</p>` : ""}
 
 /* くり返す予定を押したとき(自分の予定) */
 function repeatMenu(e, day) {
-  openSheet(`<h3>${ini(e.author, "big")}${esc(e.title)}</h3>
+  openSheet(`<h3>${ini(e.author, "big", evColor(e))}${esc(e.title)}</h3>
 <p class="meta">${esc(dayLabel(day))} ${esc(timeLabel(e))}<br>🔁 ${esc(repeatLabel(e))}(${esc(repeatSpan(e))})</p>
 ${e.memo ? `<p class="memo">${esc(e.memo)}</p>` : ""}
 <div class="menu">
