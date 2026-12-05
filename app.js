@@ -1,4 +1,4 @@
-/* カレンダー(家族用) 画面(v=16)
+/* カレンダー(家族用) 画面(v=17)
    - ログイン → 月のカレンダー。日を押すとその日の予定。＋で予定を書く
    - 登録: ホストが「家族の設定」で名前・大人/子ども・色を用意 → 家族はログイン画面の「はじめて使う人」で自分の名前を押して、自分でパスワードを決める
    - 見せる相手: 大人は「家族みんな / ほかの大人の名前(=大人だけ) / 自分だけ / えらぶ」。子どもの予定はいつも家族みんな
@@ -16,15 +16,16 @@
    - 通知(v=11〜): 予定の前(見る人が一人ずつ、予定ごとに何分前かをえらぶ)・毎朝のまとめ・家族が予定を足した/変えた/消したとき。
      送るのは Cloudflare Worker family-notify(5分おき)。スマホごとに「🔔 通知」でオンにする。iPhone はホーム画面に追加したときだけ
    - 子どもの画面には、大人/子ども・見せる相手のしくみを一切出さない(欄・説明・見える人・しるし)
-   - v=15〜: カレンダー+タグでちょうど1画面。マスに自分の予定の名前・家族の〇。タグを先に押して日にちを押すと入る。
+   - v=15〜: カレンダー+タグでちょうど1画面。マスに予定の名前(v=17〜 みんなの予定、前に書いた人の〇)。タグを先に押して日にちを押すと入る。
      日にちを押すと下の画面(タグ → 日にち → 予定の一覧)へ。下の画面では左下に小さいカレンダー、右下に ▲ と ＋。
      「予定の前」の通知は自分の予定だけ(家族の予定を見る画面に通知の欄はない)
    - v=16〜: メニューに「❓ 使い方」(help.js。Q&A と検索。子どもには見せる相手の項目を出さない)
+   - v=17〜: マスにみんなの予定の名前(前に書いた人の〇)。家族の〇だけの表示はやめた。入りきらないときは「+数」
    - 直す・消すは、書いた本人だけ。ホストは「家族の設定」で家族を用意する・パスワードをリセット・外す */
-import * as F from "./fb.js?v=16";
-import * as I from "./iphone.js?v=16";
-import { holidayName } from "./holidays.js?v=16";
-import { showHelp } from "./help.js?v=16";
+import * as F from "./fb.js?v=17";
+import * as I from "./iphone.js?v=17";
+import { holidayName } from "./holidays.js?v=17";
+import { showHelp } from "./help.js?v=17";
 
 const COLORS = ["#e8664a", "#3b82c4", "#3a9d6a", "#d4a017", "#9b59b6", "#e05a9a", "#16a3a3", "#7a8a99"];
 /* 予定の色(v=13〜。自分の画面だけ)。"" = 自分の色。家族の色(COLORS)とはべつの並び。ルール(firestore.rules)と同じ */
@@ -364,11 +365,26 @@ function timeLabel(e, day) {
 
 /* ---------- カレンダーの画面(v=15〜) ----------
    - 1画面目: 「カレンダー + タグ(2段・横スクロール)」でちょうど1画面。マスは画面に合わせてのびる(66px より小さくしない)
-     マスの上に自分の予定の名前(3つまで)、下に家族の〇(1日に1人1つ。自分は出さない)
+     マスにみんなの予定の名前(4つまで。前に書いた人の〇。v=17〜。前は自分の予定の名前+家族の〇)
    - タグを先に押す →「えらんだ状態」(S.tagMode)。日にちを押すと、すぐその日に入る(何日でも)。同じ日をもう一度押すと、いま入れた分を消す
    - タグをえらんでいないときに日にちを押すと、下へするっと動いて「タグ → 日にち → その日の予定」
    - 下の画面のときは、左下に小さいカレンダー、右下に ▲(カレンダーに戻る)と ＋ */
-const MAX_CHIPS = 3;
+const MAX_CHIPS = 4;
+/* マスが低くて予定の名前が入りきらないときは、下からへらして「+数」にする(v=17〜) */
+function fitChips() {
+  document.querySelectorAll(".grid .d").forEach(d => {
+    const box = d.querySelector(".chips"); if (!box) return;
+    const n = +d.dataset.n, bottom = () => d.getBoundingClientRect().bottom - 3;
+    const over = () => { const l = box.lastElementChild; return l && l.getBoundingClientRect().bottom > bottom(); };
+    if (!over()) return;
+    let b = box.querySelector("b");
+    while (over() && box.querySelectorAll(":scope>i").length > 1) {
+      const is = box.querySelectorAll(":scope>i"); is[is.length - 1].remove();
+      if (!b) { b = document.createElement("b"); box.append(b); }
+      b.textContent = "+" + (n - box.querySelectorAll(":scope>i").length);
+    }
+  });
+}
 let gridVis = true;   // カレンダーが見えているか。作り直すときにちらつかないよう、前の状態を覚える
 
 /* 月のマス(大きいカレンダーと小さいカレンダーで使う)。5週で足りる月は5週 */
@@ -393,11 +409,9 @@ function render() {
   const days = monthDays(m);
   const cells = days.map(d => {
     const k = ymd(d), evs = eventsOn(k), hol = holidayName(k);
-    const mine = evs.filter(e => e.author === S.me.mid);
-    const chips = mine.slice(0, MAX_CHIPS).map(e => `<i style="--c:${evColor(e)}">${esc(e.title)}</i>`).join("") + (mine.length > MAX_CHIPS ? `<b>+${mine.length - MAX_CHIPS}</b>` : "");
-    const ids = new Set(evs.map(e => e.author).filter(a => a !== S.me.mid));   // 家族の〇: 1日に1人1つ。家族の並びの順
-    const who = [...Object.keys(members()).filter(id => ids.has(id)), ...[...ids].filter(id => !mem(id))];
-    return `<button class="${["d", ...dayCls(d, mo, k, today)].join(" ")}" data-d="${k}"${hol ? ` title="${hol}"` : ""}><span class="n">${d.getDate()}</span><span class="chips">${chips}</span><span class="inis">${who.map(a => ini(a)).join("")}</span></button>`;
+    // v=17〜: みんなの予定の名前(4つまで)。前に書いた人の〇。入りきらないときは fitChips() でへらして「+数」
+    const chips = evs.slice(0, MAX_CHIPS).map(e => `<i style="--c:${evColor(e)}">${ini(e.author)}${esc(e.title)}</i>`).join("") + (evs.length > MAX_CHIPS ? `<b>+${evs.length - MAX_CHIPS}</b>` : "");
+    return `<button class="${["d", ...dayCls(d, mo, k, today)].join(" ")}" data-d="${k}" data-n="${evs.length}"${hol ? ` title="${hol}"` : ""}><span class="n">${d.getDate()}</span><span class="chips">${chips}</span></button>`;
   }).join("");
   const meM = mem(S.me.mid) || {};
   const list = eventsOn(S.sel);
@@ -458,6 +472,7 @@ ${miniCal()}
   swipe($("grid"), goMonth);
   miniWire(goMonth);
   watchGrid();
+  fitChips();
 }
 
 /* えらぶ日をかえる(ちがう月の日なら、その月にする) */
@@ -484,7 +499,11 @@ function watchGrid() {
 }
 let gridTick = false;
 addEventListener("scroll", () => { if (gridTick) return; gridTick = true; requestAnimationFrame(() => { gridTick = false; watchGrid(); }); }, { passive: true });
-addEventListener("resize", () => watchGrid());
+let fitT;
+addEventListener("resize", () => {
+  watchGrid();
+  clearTimeout(fitT); fitT = setTimeout(() => { if ($("grid") && gridVis) render(); }, 250);   // マスの高さが変わったら、入る予定の数を数え直す
+});
 
 /* 左右にスワイプで月をかえる */
 function swipe(el, go) {
