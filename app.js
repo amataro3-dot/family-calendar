@@ -1,4 +1,4 @@
-/* カレンダー(家族用) 画面(v=14)
+/* カレンダー(家族用) 画面(v=15)
    - ログイン → 月のカレンダー。日を押すとその日の予定。＋で予定を書く
    - 登録: ホストが「家族の設定」で名前・大人/子ども・色を用意 → 家族はログイン画面の「はじめて使う人」で自分の名前を押して、自分でパスワードを決める
    - 見せる相手: 大人は「家族みんな / ほかの大人の名前(=大人だけ) / 自分だけ / えらぶ」。子どもの予定はいつも家族みんな
@@ -16,10 +16,13 @@
    - 通知(v=11〜): 予定の前(見る人が一人ずつ、予定ごとに何分前かをえらぶ)・毎朝のまとめ・家族が予定を足した/変えた/消したとき。
      送るのは Cloudflare Worker family-notify(5分おき)。スマホごとに「🔔 通知」でオンにする。iPhone はホーム画面に追加したときだけ
    - 子どもの画面には、大人/子ども・見せる相手のしくみを一切出さない(欄・説明・見える人・しるし)
+   - v=15〜: カレンダー+タグでちょうど1画面。マスに自分の予定の名前・家族の〇。タグを先に押して日にちを押すと入る。
+     日にちを押すと下の画面(タグ → 日にち → 予定の一覧)へ。下の画面では左下に小さいカレンダー、右下に ▲ と ＋。
+     「予定の前」の通知は自分の予定だけ(家族の予定を見る画面に通知の欄はない)
    - 直す・消すは、書いた本人だけ。ホストは「家族の設定」で家族を用意する・パスワードをリセット・外す */
-import * as F from "./fb.js?v=14";
-import * as I from "./iphone.js?v=14";
-import { holidayName } from "./holidays.js?v=14";
+import * as F from "./fb.js?v=15";
+import * as I from "./iphone.js?v=15";
+import { holidayName } from "./holidays.js?v=15";
 
 const COLORS = ["#e8664a", "#3b82c4", "#3a9d6a", "#d4a017", "#9b59b6", "#e05a9a", "#16a3a3", "#7a8a99"];
 /* 予定の色(v=13〜。自分の画面だけ)。"" = 自分の色。家族の色(COLORS)とはべつの並び。ルール(firestore.rules)と同じ */
@@ -52,6 +55,7 @@ const S = {
   tags: [],        // 自分のタグ
   ical: { feeds: [], done: {} },   // iPhone から取りこむ(本人だけ)
   notify: { ...NOTIFY0 },          // 通知の設定(本人だけ)
+  tagMode: null,   // タグをえらんでいるとき { id: タグの id, added: { 日にち: { id, data } }, busy: Set }(v=15〜)
 };
 /* 通知を押して開いたときは、その日を出す(?d=YYYY-MM-DD) */
 (() => {
@@ -120,6 +124,7 @@ document.addEventListener("click", e => {
 /* ---------- ログインの画面 ---------- */
 function showLogin(msg) {
   stopWatch();
+  document.body.classList.remove("tagmode");
   $("app").innerHTML = `<div class="login">
 <h1>📅 カレンダー</h1>
 <form id="lf" class="card">
@@ -216,6 +221,7 @@ async function start(user) {
   const me = await F.loadMe(user.uid);
   if (!me) { await F.logout(); showLogin("この家族のメンバーではありません。ホストに聞いてください"); return; }
   S.me = { uid: user.uid, mid: me.mid };
+  S.tagMode = null;
   let upgraded = false;
   S.fam = null; S.events = [];
   const onErr = e => { console.warn(e); toast(errMsg(e)); };
@@ -354,27 +360,51 @@ function timeLabel(e, day) {
   return (e.start || "") + (e.end ? "〜" + e.end : "");
 }
 
+/* ---------- カレンダーの画面(v=15〜) ----------
+   - 1画面目: 「カレンダー + タグ(2段・横スクロール)」でちょうど1画面。マスは画面に合わせてのびる(66px より小さくしない)
+     マスの上に自分の予定の名前(3つまで)、下に家族の〇(1日に1人1つ。自分は出さない)
+   - タグを先に押す →「えらんだ状態」(S.tagMode)。日にちを押すと、すぐその日に入る(何日でも)。同じ日をもう一度押すと、いま入れた分を消す
+   - タグをえらんでいないときに日にちを押すと、下へするっと動いて「タグ → 日にち → その日の予定」
+   - 下の画面のときは、左下に小さいカレンダー、右下に ▲(カレンダーに戻る)と ＋ */
+const MAX_CHIPS = 3;
+let gridVis = true;   // カレンダーが見えているか。作り直すときにちらつかないよう、前の状態を覚える
+
+/* 月のマス(大きいカレンダーと小さいカレンダーで使う)。5週で足りる月は5週 */
+function monthDays(m) {
+  const y = m.getFullYear(), mo = m.getMonth(), first = new Date(y, mo, 1 - m.getDay()), out = [];
+  for (let i = 0; i < 42; i++) {
+    out.push(new Date(first.getFullYear(), first.getMonth(), first.getDate() + i));
+    if (i === 34 && new Date(y, mo, 1 - m.getDay() + 35).getMonth() !== mo) break;
+  }
+  return out;
+}
+const dayCls = (d, mo, k, today) => [d.getMonth() !== mo && "out", k === today && "today", k === S.sel && "sel",
+  (d.getDay() === 0 || holidayName(k)) && "sun", d.getDay() === 6 && !holidayName(k) && "sat"].filter(Boolean);
+
 function render() {
   if (!S.me || !S.fam) return;
   const m = S.month, y = m.getFullYear(), mo = m.getMonth();
-  const first = new Date(y, mo, 1 - m.getDay());
   const today = ymd(new Date());
-  let cells = "";
-  for (let i = 0; i < 42; i++) {
-    const d = new Date(first.getFullYear(), first.getMonth(), first.getDate() + i);
-    const k = ymd(d), evs = eventsOn(k);
-    const hol = holidayName(k);
-    const cls = ["d", d.getMonth() !== mo && "out", k === today && "today", k === S.sel && "sel", (d.getDay() === 0 || hol) && "sun", d.getDay() === 6 && !hol && "sat"].filter(Boolean).join(" ");
-    const ids = new Set(evs.map(e => e.author));   // 1日に1人1つ。家族の並びの順
+  const tm = tagModeTag();
+  if (S.tagMode && !tm) endTagMode();   // えらんでいたタグが消された
+  document.body.classList.toggle("tagmode", !!tagModeTag());   // タグをえらんでいるあいだは、知らせを上に出す(帯にかぶらないように)
+  const days = monthDays(m);
+  const cells = days.map(d => {
+    const k = ymd(d), evs = eventsOn(k), hol = holidayName(k);
+    const mine = evs.filter(e => e.author === S.me.mid);
+    const chips = mine.slice(0, MAX_CHIPS).map(e => `<i style="--c:${evColor(e)}">${esc(e.title)}</i>`).join("") + (mine.length > MAX_CHIPS ? `<b>+${mine.length - MAX_CHIPS}</b>` : "");
+    const ids = new Set(evs.map(e => e.author).filter(a => a !== S.me.mid));   // 家族の〇: 1日に1人1つ。家族の並びの順
     const who = [...Object.keys(members()).filter(id => ids.has(id)), ...[...ids].filter(id => !mem(id))];
-    const mine = [...new Set(evs.filter(e => e.author === S.me.mid).map(evColor))];   // 自分の〇は予定の色で分ける
-    const dots = who.slice(0, 4).map(a => ini(a, "", a === S.me.mid ? splitBg(mine) : "")).join("") + (who.length > 4 ? `<b>+</b>` : "");
-    cells += `<button class="${cls}" data-d="${k}"${hol ? ` title="${hol}"` : ""}><span class="n">${d.getDate()}</span><span class="inis">${dots}</span></button>`;
-    if (i === 34 && new Date(y, mo, 1 - m.getDay() + 35).getMonth() !== mo) break;   // 5週で足りる月は5週
-  }
+    return `<button class="${["d", ...dayCls(d, mo, k, today)].join(" ")}" data-d="${k}"${hol ? ` title="${hol}"` : ""}><span class="n">${d.getDate()}</span><span class="chips">${chips}</span><span class="inis">${who.map(a => ini(a)).join("")}</span></button>`;
+  }).join("");
   const meM = mem(S.me.mid) || {};
   const list = eventsOn(S.sel);
+  const hol = holidayName(S.sel);
+  // 作り直す前の、スクロールの位置(ページ・タグの横)
+  const sy = scrollY, sx = $("tags")?.scrollLeft || 0;
+  const anchor = !gridVis && $("tags") ? $("tags").getBoundingClientRect().top : null;   // 下の画面にいるときは、タグの位置を動かさない(月が変わってマスの高さが変わっても)
   $("app").innerHTML = `
+<div class="scr" style="--rows:${days.length / 7}">
 <header class="top">
  <button class="nav" id="prev" aria-label="前の月">‹</button>
  <button class="ym" id="ym">${y}年${mo + 1}月</button>
@@ -382,62 +412,152 @@ function render() {
  <button class="who" id="who"><i style="background:${meM.color || "#aaa"}"></i>${esc(meM.name || "")}</button>
 </header>
 <div class="week">${WD.map((w, i) => `<span class="${i === 0 ? "sun" : i === 6 ? "sat" : ""}">${w}</span>`).join("")}</div>
-<div class="grid" id="grid">${cells}</div>
-<section class="day">
- <h2>${dayLabel(S.sel)}${holidayName(S.sel) ? ` <span class="hol">${holidayName(S.sel)}</span>` : ""}</h2>
- <div class="tags">${S.tags.map((t, i) => `<button class="tag" data-tag="${i}">${evHex(t.color) ? `<i class="dot" style="background:${evHex(t.color)};margin:0"></i>` : "🏷"} ${esc(t.name)}${t.allDay ? "" : `<small>${esc(t.start)}${t.end ? "〜" + esc(t.end) : ""}</small>`}</button>`).join("")}<button class="tag new" id="tagset">${S.tags.length ? "＋" : "🏷 タグを作る"}</button></div>
+<div class="gridw">
+ <div class="grid" id="grid">${cells}</div>
+ ${tm ? `<div class="tagbar"><span>日にちを押すと「<b>${esc(tm.name)}</b>」が入ります</span><button id="tagend">おわる</button></div>` : ""}
+</div>
+<div class="tags" id="tags">${S.tags.map((t, i) => `<button class="tag${tm && t.id === tm.id ? " on" : ""}" data-tag="${i}" style="--tc:${evHex(t.color) || colorOf(S.me.mid)}">${evHex(t.color) ? `<i class="dot" style="background:${evHex(t.color)};margin:0"></i>` : "🏷"} ${esc(t.name)}${t.allDay ? "" : `<small>${esc(t.start)}${t.end ? "〜" + esc(t.end) : ""}</small>`}</button>`).join("")}<button class="tag new" id="tagset">${S.tags.length ? "＋" : "🏷 タグを作る"}</button></div>
+</div>
+<section class="day" id="day">
+ <h2 id="dh">${dayLabel(S.sel)}${hol ? ` <span class="hol">${hol}</span>` : ""}</h2>
  ${list.length ? `<ul class="evs">${list.map(e => `<li data-id="${e.id}" style="--c:${colorOf(e.author)}">
-  ${ini(e.author, "big", evColor(e))}<span class="t">${esc(timeLabel(e, S.sel))}</span>
+  ${ini(e.author, "big", evColor(e))}<span class="nm" style="color:${colorOf(e.author)}">${esc(nameOf(e.author))}</span><span class="t">${esc(timeLabel(e, S.sel))}</span>
   <span class="ti">${esc(e.title)}</span>
   <span class="by">${esc(spanNote(e))}${visLabel(e) ? ` <em>${esc(visLabel(e))}</em>` : ""}</span>
  </li>`).join("")}</ul>` : `<p class="empty">予定はありません</p>`}
+ <button class="addday" id="addday">＋ この日に予定を書く</button>
 </section>
+${miniCal()}
+<button class="upfab${gridVis ? " hide" : ""}" id="up" aria-label="カレンダーに戻る">▲</button>
 <button class="fab" id="add" aria-label="予定を書く">＋</button>`;
-  $("prev").onclick = () => { S.month = new Date(y, mo - 1, 1); render(); };
-  $("next").onclick = () => { S.month = new Date(y, mo + 1, 1); render(); };
+  scrollTo(0, sy); $("tags").scrollLeft = sx;
+  if (anchor != null) scrollBy(0, $("tags").getBoundingClientRect().top - anchor);
+  const goMonth = n => { S.month = new Date(S.month.getFullYear(), S.month.getMonth() + n, 1); render(); };
+  $("prev").onclick = () => goMonth(-1);
+  $("next").onclick = () => goMonth(1);
   $("ym").onclick = () => { const t = new Date(); S.month = new Date(t.getFullYear(), t.getMonth(), 1); S.sel = ymd(t); render(); };
   $("grid").onclick = e => {
     const b = e.target.closest("[data-d]"); if (!b) return;
-    S.sel = b.dataset.d;
-    const d = parse(S.sel); if (d.getMonth() !== mo) S.month = new Date(d.getFullYear(), d.getMonth(), 1);
-    render();
+    if (S.tagMode) { tagDay(b.dataset.d); return; }   // タグをえらんでいるときは、その日に入れる(下には動かない)
+    pickDay(b.dataset.d);
+    scrollToDay(true);
   };
   document.querySelectorAll(".evs li").forEach(li => li.onclick = () => {
     const ev = S.events.find(x => x.id === li.dataset.id); if (!ev) return;
     ev.author !== S.me.mid ? showEvent(ev) : RP[ev.repeat] ? repeatMenu(ev, S.sel) : editEvent(ev);
   });
   $("add").onclick = () => editEvent(null);
+  $("addday").onclick = () => editEvent(null);
+  $("up").onclick = () => scrollTo({ top: 0, behavior: "smooth" });
   $("who").onclick = showMenu;
   $("tagset").onclick = showTags;
-  document.querySelectorAll("[data-tag]").forEach(b => b.onclick = () => quickAdd(S.tags[+b.dataset.tag], b));
-  swipe($("grid"));
+  if (tm) $("tagend").onclick = () => { endTagMode(); render(); };
+  document.querySelectorAll("[data-tag]").forEach(b => b.onclick = () => tagTap(+b.dataset.tag));
+  swipe($("grid"), goMonth);
+  miniWire(goMonth);
+  watchGrid();
 }
 
+/* えらぶ日をかえる(ちがう月の日なら、その月にする) */
+function pickDay(k) {
+  S.sel = k;
+  const d = parse(k); S.month = new Date(d.getFullYear(), d.getMonth(), 1);
+  render();
+}
+/* 下の画面(タグ → 日にち → その日の予定)まで動く */
+function scrollToDay(smooth) {
+  const t = $("tags"); if (!t) return;
+  scrollTo({ top: t.getBoundingClientRect().top + scrollY - 6, behavior: smooth ? "smooth" : "auto" });
+}
+
+/* カレンダーが見えなくなったら、小さいカレンダーと ▲ を出す
+   (IntersectionObserver だと、ゆっくりスクロールしたときに「見えた」を取りこぼすので、スクロールのたびに見る) */
+function watchGrid() {
+  const g = $("grid"); if (!g) return;
+  const n = g.lastElementChild?.querySelector(".n");
+  const on = (n || g).getBoundingClientRect().bottom > 0;   // 最後の段の日にちの数字が見えていれば「見えている」
+  if (on === gridVis && $("up")?.classList.contains("hide") === on) return;
+  gridVis = on;
+  $("up")?.classList.toggle("hide", on); $("mcal")?.classList.toggle("hide", on);
+}
+let gridTick = false;
+addEventListener("scroll", () => { if (gridTick) return; gridTick = true; requestAnimationFrame(() => { gridTick = false; watchGrid(); }); }, { passive: true });
+addEventListener("resize", () => watchGrid());
+
 /* 左右にスワイプで月をかえる */
-function swipe(el) {
+function swipe(el, go) {
   let x0 = null, y0 = 0;
   el.addEventListener("touchstart", e => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
   el.addEventListener("touchend", e => {
     if (x0 === null) return;
     const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0; x0 = null;
-    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) $(dx < 0 ? "next" : "prev").click();
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) go(dx < 0 ? 1 : -1);
   });
 }
 
-/* ---------- 予定を見る(ほかの人の予定) ---------- */
+/* ---------- 小さいカレンダー(下の画面の左下。v=15〜) ---------- */
+function miniCal() {
+  const m = S.month, mo = m.getMonth(), today = ymd(new Date());
+  const cells = monthDays(m).map(d => {
+    const k = ymd(d), evs = eventsOn(k);
+    const ids = new Set(evs.map(e => e.author));
+    const who = [...Object.keys(members()).filter(id => ids.has(id)), ...[...ids].filter(id => !mem(id))];
+    return `<button class="${dayCls(d, mo, k, today).join(" ")}" data-md="${k}"><b>${d.getDate()}</b><em>${who.map(a => `<i style="background:${colorOf(a)}"></i>`).join("")}</em></button>`;
+  }).join("");
+  return `<div class="mcal${gridVis ? " hide" : ""}" id="mcal">
+<div class="mh"><button id="mprev" aria-label="前の月">‹</button><span>${m.getFullYear()}年${mo + 1}月</span><button id="mnext" aria-label="次の月">›</button></div>
+<div class="mw">${WD.map((w, i) => `<span class="${i === 0 ? "sun" : i === 6 ? "sat" : ""}">${w}</span>`).join("")}</div>
+<div class="mg" id="mg">${cells}</div></div>`;
+}
+function miniWire(go) {
+  $("mprev").onclick = () => go(-1);
+  $("mnext").onclick = () => go(1);
+  $("mg").onclick = e => {
+    const b = e.target.closest("[data-md]"); if (!b) return;
+    pickDay(b.dataset.md);   // その日の予定に切りかえて、下の画面のまま
+    scrollToDay(false);
+  };
+  swipe($("mcal"), go);
+}
+
+/* ---------- タグを先に押して、日にちに入れる(v=15〜) ---------- */
+const tagModeTag = () => S.tagMode && S.tags.find(t => t.id === S.tagMode.id);
+function endTagMode() { S.tagMode = null; }
+function tagTap(i) {
+  const t = S.tags[i]; if (!t) return;
+  if (S.tagMode?.id === t.id) { endTagMode(); render(); return; }   // もう一度押すと、もとにもどる
+  S.tagMode = { id: t.id, added: {}, busy: new Set() };
+  render();
+  if ($("grid").getBoundingClientRect().bottom < 40) scrollTo({ top: 0, behavior: "smooth" });   // 下の画面からなら、カレンダーまで戻る
+}
+/* えらんでいるタグを、その日に入れる。いま入れた日をもう一度押すと消す */
+async function tagDay(k) {
+  const md = S.tagMode, t = tagModeTag();
+  if (!md || !t || md.busy.has(k)) return;
+  md.busy.add(k);
+  try {
+    const had = md.added[k];
+    if (had) {
+      await F.removeEvent(had.id, S.events.find(e => e.id === had.id) || had.data);
+      delete md.added[k];
+      toast(`${dayLabel(k)}の「${t.name}」を消しました`);
+    } else {
+      const r = await quickAdd(t, k);
+      if (r) md.added[k] = r;
+    }
+  } catch (x) { toast(errMsg(x)); }
+  finally { md.busy.delete(k); }
+}
+
+/* ---------- 予定を見る(ほかの人の予定)。v=15〜 通知の欄はなし(家族の予定には通知を送らない) ---------- */
 function showEvent(e) {
   openSheet(`<h3>${ini(e.author, "big", evColor(e))}${esc(e.title)}</h3>
 <p class="meta">${esc(whenText(e))}</p>
-${bellRow("vb", !!e.allDay, remindOf(e))}
 ${e.memo ? `<p class="memo">${esc(e.memo)}</p>` : ""}
 <p class="meta">書いた人: ${esc(nameOf(e.author))}${isChild() ? "" : `<br>見える人: ${esc(e.vis === "all" ? "家族みんな" : visLabel(e).replace(/^👀 /, ""))}`}</p>
 <p class="small">予定を直せるのは、書いた人だけです。</p>
 <div class="btns"><button class="sub" id="x">閉じる</button></div>`, () => {
     $("x").onclick = () => closeSheet();
-    $("vb").onchange = async () => {
-      const c = $("vb").value;
-      try { await saveRemind(e.id, !!e.allDay, c); toast(`通知を「${(e.allDay ? ALLDAY : TIMED).find(x => x[0] === c)[1]}」にしました`); } catch (x) { toast(errMsg(x)); }
-    };
   });
 }
 
@@ -491,7 +611,7 @@ function editEvent(e) {
 </div>
 <p class="small" id="erh"></p>
 ${bellRow("eb", !!v.allDay, e ? remindOf(e) : remindDef(!!v.allDay))}
-<p class="small">${child ? "通知は、あなたのスマホにだけ届きます。" : "見る人は、それぞれ自分で何分前かを決めます。"}</p>
+<p class="small">通知は、あなたにだけ届きます(家族には届きません)。</p>
 <label>メモ<textarea id="em" maxlength="1000" rows="3">${esc(v.memo)}</textarea></label>
 ${child ? "" : `<div class="lbl">見せる相手</div>
 <div class="seg" id="ev">${Object.entries(VIS).map(([k, t]) => `<button type="button" data-v="${k}" class="${v.vis === k ? "on" : ""}">${esc(k === "adults" ? adultsLabel() : t)}</button>`).join("")}</div>
@@ -642,20 +762,17 @@ ${m.role === "host" ? "" : `<span class="fb">${S.open.has(id) ? "" : `<button cl
 }
 
 /* ---------- タグ ---------- */
-/* タグを押したら、えらんでいる日にすぐ入れる */
-async function quickAdd(t, btn) {
-  if (!t) return;
-  if (btn) btn.disabled = true;
+/* タグの予定を、その日にすぐ入れる。入れたら { id, data } を返す(v=15〜 タグを先に押して、日にちを押したとき) */
+async function quickAdd(t, day) {
+  if (!t) return null;
   const vis = isChild() ? "all" : (t.vis || "all");
-  const data = { title: t.name, date: S.sel, allDay: !!t.allDay, start: t.allDay ? "" : (t.start || ""), end: t.allDay ? "" : (t.end || ""),
+  const data = { title: t.name, date: day, allDay: !!t.allDay, start: t.allDay ? "" : (t.start || ""), end: t.allDay ? "" : (t.end || ""),
     memo: "", author: S.me.mid, vis, viewers: viewersFor(vis, t.picks), color: evHex(t.color) ? t.color : "" };
   if (vis === "pick" && data.viewers.length === 1) { data.vis = "self"; }
-  try {
-    const id = await F.addEvent(data);
-    if (t.remind && remindOk(t.remind, data.allDay)) saveRemind(id, data.allDay, t.remind).catch(x => console.warn(x));
-    toast(`${dayLabel(S.sel)}に「${t.name}」を入れました`);
-  }
-  catch (x) { toast(errMsg(x)); if (btn) btn.disabled = false; }
+  const id = await F.addEvent(data);
+  if (t.remind && remindOk(t.remind, data.allDay)) saveRemind(id, data.allDay, t.remind).catch(x => console.warn(x));
+  toast(`${dayLabel(day)}に「${t.name}」を入れました`);
+  return { id, data: { ...data, id } };
 }
 
 const tagTime = t => t.allDay ? "終日" : (t.start || "") + (t.end ? "〜" + t.end : "");
@@ -668,7 +785,7 @@ function tagVis(t) {
 
 function showTags() {
   openSheet(`<h3>🏷 タグ</h3>
-<p class="small">よく入れる予定を、タグにしておけます。日を押して、その日の上のタグを押すと、すぐ予定に入ります。</p>
+<p class="small">よく入れる予定を、タグにしておけます。カレンダーの下のタグを押してから日にちを押すと、その日にすぐ入ります(続けて何日でも)。</p>
 ${S.tags.length ? `<ul class="fam">${S.tags.map((t, i) => `<li>${evHex(t.color) ? `<i class="dot" style="background:${evHex(t.color)}"></i>` : ""}<b>${esc(t.name)}</b><small>${esc(tagTime(t))}${tagVis(t) ? "・" + esc(tagVis(t)) : ""}</small>
 <span class="fb"><button class="mini" data-te="${i}">直す</button><button class="mini del" data-td="${i}">消す</button></span></li>`).join("")}</ul>` : `<p class="empty">まだタグがありません</p>`}
 <p class="err" id="te"></p>
@@ -944,7 +1061,7 @@ ${ok ? `<button class="main wide" id="non">🔔 このスマホで通知を受�
 <p class="small">スマホごとにオンにします。ほかのスマホやタブレットでも受けたいときは、そちらでもオンにしてね。</p>
 <div class="lbl">知らせること</div>
 <div class="nt">
-<label class="chk"><input type="checkbox" id="na" ${n.a ? "checked" : ""}><span>予定の前<small>何分前かは、予定ごとにえらべます</small></span></label>
+<label class="chk"><input type="checkbox" id="na" ${n.a ? "checked" : ""}><span>予定の前<small>あなたが書いた予定だけ。何分前かは、予定ごとにえらべます</small></span></label>
 <label class="chk"><input type="checkbox" id="nb" ${n.b ? "checked" : ""}><span>毎朝のまとめ<small>きょうの予定。予定がない日は送りません</small></span></label>
 <label class="chk"><input type="checkbox" id="nc" ${n.c ? "checked" : ""}><span>家族が予定を足した・変えた・消したとき<small>あなたに見える予定だけ</small></span></label>
 </div>

@@ -1,6 +1,6 @@
 /* 通知の係(Cloudflare Worker「family-notify」、v=11〜)
    - 5分おき(Cron Triggers: *\/5 * * * *)に動いて、通知を FCM で送る
-     A. 予定の前(見る人が一人ずつ、予定ごとに何分前かをえらぶ)
+     A. 予定の前(自分が書いた予定だけ。予定ごとに何分前かをえらぶ。v=15〜 家族の予定には送らない)
      B. 毎朝のまとめ(その人が決めた時間。予定がない日は送らない)
      C. 家族が予定を足した・変えた・消したとき(feed を読んで送る。送ったら消す)
    - Firestore と FCM は、サービスアカウントの鍵で使う。鍵は Worker の「シークレット」SA_KEY にだけ入れる(JSON をまるごと)
@@ -180,7 +180,7 @@ async function run(env, now = Date.now()) {
 
   // 予定: 1時間に1回は全部読み直す。ほかは、変わった予定だけ
   const put = e => { if (alive(e, today)) st.ev[e.id] = slim(e); else delete st.ev[e.id]; };
-  if (!st.full || now - st.full > FULL_EVERY) {
+  if (!st.full || now - st.full > FULL_EVERY || st.v !== 2) {   // v=2: 予定に author を持つ(v=15〜)
     const old = S(addDays(today, -2));
     const lists = await Promise.all([
       db.query("events", ff("date", "GREATER_THAN_OR_EQUAL", old)),
@@ -189,7 +189,7 @@ async function run(env, now = Date.now()) {
     ]);
     st.ev = {};
     lists.flat().forEach(put);
-    st.full = now;
+    st.full = now; st.v = 2;
   } else {
     const since = new Date(Math.max(0, prevRun - 120e3)).toISOString();   // 2分かさねて読む(書きこみのおくれのため)
     (await db.query("events", ff("updatedAt", "GREATER_THAN", { timestampValue: since }))).forEach(put);
@@ -216,8 +216,8 @@ async function run(env, now = Date.now()) {
     if (!Object.keys(T[mid]).length) continue;
     const n = setting(mid);
     const mine = events.filter(e => (e.viewers || []).includes(mid));
-    // A. 予定の前
-    if (n.a) for (const e of mine) {
+    // A. 予定の前(自分が書いた予定だけ。v=15〜)
+    if (n.a) for (const e of mine.filter(e => e.author === mid)) {
       const code = remindOf(n, e);
       for (const day of [addDays(today, -1), today, addDays(today, 1), addDays(today, 2)]) {
         if (!occursOn(e, day) || (e.endDate && day !== e.date)) continue;   // 何日もつづく予定は、はじまりの日だけ
@@ -298,7 +298,7 @@ async function run(env, now = Date.now()) {
 
 /* ためておく予定の形(いるところだけ) */
 function slim(e) {
-  const o = { title: e.title || "", date: e.date || "", allDay: !!e.allDay, start: e.start || "", end: e.end || "", viewers: e.viewers || [] };
+  const o = { title: e.title || "", date: e.date || "", allDay: !!e.allDay, start: e.start || "", end: e.end || "", viewers: e.viewers || [], author: e.author || "" };
   if (e.endDate) o.endDate = e.endDate;
   if (RP[e.repeat]) { o.repeat = e.repeat; if (e.days?.length) o.days = e.days; if (e.until) o.until = e.until; if (e.skip?.length) o.skip = e.skip; }
   return o;
