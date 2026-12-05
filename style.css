@@ -168,9 +168,11 @@ label.time input{width:auto;display:block}
 .grid{flex:1;gap:2px;grid-auto-rows:1fr}
 .d{height:auto;min-height:66px;overflow:hidden;padding:5px 0 0}
 .d .n{flex:none;font-size:16px}
-.d .chips{display:flex;flex-direction:column;gap:2px;width:100%;padding:0 2px;margin-top:3px;min-width:0}
-.d .chips>i{font-style:normal;font-size:10px;line-height:1.35;padding:1px 2px 1px 3px;border-radius:4px;white-space:nowrap;overflow:hidden;text-align:left;font-weight:700;background:#fff;background:color-mix(in srgb,var(--c) 18%,#fff);color:var(--c);color:color-mix(in srgb,var(--c) 75%,#000);border-left:3px solid var(--c)}
-.d .chips b{font-size:10px;color:var(--sub);line-height:1.2}
+.d .chips{display:flex;flex-direction:column;gap:1px;width:100%;padding:0 2px;margin-top:2px;min-width:0;flex:1 1 0;min-height:0;overflow:hidden}
+.d .chips>i{flex:none;font-style:normal;font-size:10px;line-height:1.2;padding:1px 2px 1px 3px;border-radius:4px;white-space:nowrap;overflow:hidden;text-align:left;font-weight:700;background:#fff;background:color-mix(in srgb,var(--c) 18%,#fff);color:var(--c);color:color-mix(in srgb,var(--c) 75%,#000);border-left:3px solid var(--c)}
+/* 入りきらない数(+2 など)は、日にちの数字の右上に(v=18〜) */
+.d{position:relative}
+.d .chips b{position:absolute;top:9px;right:4px;font-size:10px;font-weight:700;color:var(--sub);line-height:1.2}
 .d .chips .ini{display:inline-flex;width:11px;height:11px;font-size:8px;margin-right:2px;vertical-align:1px;color:#fff;text-shadow:none}
 .tagbar{position:absolute;left:8px;right:8px;bottom:8px;z-index:5;display:flex;align-items:center;gap:8px;padding:6px 6px 6px 12px;border-radius:12px;background:var(--ac);color:#fff;font-size:14px;box-shadow:0 3px 12px #0004}
 .tagbar span{flex:1;min-width:0}

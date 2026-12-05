@@ -22,10 +22,10 @@
    - v=16〜: メニューに「❓ 使い方」(help.js。Q&A と検索。子どもには見せる相手の項目を出さない)
    - v=17〜: マスにみんなの予定の名前(前に書いた人の〇)。家族の〇だけの表示はやめた。入りきらないときは「+数」
    - 直す・消すは、書いた本人だけ。ホストは「家族の設定」で家族を用意する・パスワードをリセット・外す */
-import * as F from "./fb.js?v=17";
-import * as I from "./iphone.js?v=17";
-import { holidayName } from "./holidays.js?v=17";
-import { showHelp } from "./help.js?v=17";
+import * as F from "./fb.js?v=18";
+import * as I from "./iphone.js?v=18";
+import { holidayName } from "./holidays.js?v=18";
+import { showHelp } from "./help.js?v=18";
 
 const COLORS = ["#e8664a", "#3b82c4", "#3a9d6a", "#d4a017", "#9b59b6", "#e05a9a", "#16a3a3", "#7a8a99"];
 /* 予定の色(v=13〜。自分の画面だけ)。"" = 自分の色。家族の色(COLORS)とはべつの並び。ルール(firestore.rules)と同じ */
@@ -375,7 +375,8 @@ function fitChips() {
   document.querySelectorAll(".grid .d").forEach(d => {
     const box = d.querySelector(".chips"); if (!box) return;
     const n = +d.dataset.n, bottom = () => d.getBoundingClientRect().bottom - 3;
-    const over = () => { const l = box.lastElementChild; return l && l.getBoundingClientRect().bottom > bottom(); };
+    // +数は右上にあるので、名前の最後で見る(v=18〜)
+    const over = () => { const l = box.querySelector(":scope>i:last-of-type"); return l && l.getBoundingClientRect().bottom > bottom(); };
     if (!over()) return;
     let b = box.querySelector("b");
     while (over() && box.querySelectorAll(":scope>i").length > 1) {
