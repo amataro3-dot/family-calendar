@@ -1,4 +1,4 @@
-/* カレンダー(家族用) 画面(v=15)
+/* カレンダー(家族用) 画面(v=16)
    - ログイン → 月のカレンダー。日を押すとその日の予定。＋で予定を書く
    - 登録: ホストが「家族の設定」で名前・大人/子ども・色を用意 → 家族はログイン画面の「はじめて使う人」で自分の名前を押して、自分でパスワードを決める
    - 見せる相手: 大人は「家族みんな / ほかの大人の名前(=大人だけ) / 自分だけ / えらぶ」。子どもの予定はいつも家族みんな
@@ -19,10 +19,12 @@
    - v=15〜: カレンダー+タグでちょうど1画面。マスに自分の予定の名前・家族の〇。タグを先に押して日にちを押すと入る。
      日にちを押すと下の画面(タグ → 日にち → 予定の一覧)へ。下の画面では左下に小さいカレンダー、右下に ▲ と ＋。
      「予定の前」の通知は自分の予定だけ(家族の予定を見る画面に通知の欄はない)
+   - v=16〜: メニューに「❓ 使い方」(help.js。Q&A と検索。子どもには見せる相手の項目を出さない)
    - 直す・消すは、書いた本人だけ。ホストは「家族の設定」で家族を用意する・パスワードをリセット・外す */
-import * as F from "./fb.js?v=15";
-import * as I from "./iphone.js?v=15";
-import { holidayName } from "./holidays.js?v=15";
+import * as F from "./fb.js?v=16";
+import * as I from "./iphone.js?v=16";
+import { holidayName } from "./holidays.js?v=16";
+import { showHelp } from "./help.js?v=16";
 
 const COLORS = ["#e8664a", "#3b82c4", "#3a9d6a", "#d4a017", "#9b59b6", "#e05a9a", "#16a3a3", "#7a8a99"];
 /* 予定の色(v=13〜。自分の画面だけ)。"" = 自分の色。家族の色(COLORS)とはべつの並び。ルール(firestore.rules)と同じ */
@@ -693,6 +695,7 @@ ${isHost() ? `<button class="sub" id="mf">👪 家族の設定</button>` : ""}
 <button class="sub" id="mt">🏷 タグ</button>
 <button class="sub" id="mi">📱 iPhone から取りこむ</button>
 <button class="sub" id="mc">🎨 自分の色をかえる</button>
+<button class="sub" id="mhelp">❓ 使い方</button>
 <button class="sub" id="mo">ログアウト</button>
 <button class="sub" id="mx">閉じる</button>
 </div>`, () => {
@@ -700,6 +703,7 @@ ${isHost() ? `<button class="sub" id="mf">👪 家族の設定</button>` : ""}
     $("mt").onclick = showTags;
     $("mn").onclick = () => showNotify();
     $("mi").onclick = () => showIphone();
+    $("mhelp").onclick = () => showHelp({ openSheet, closeSheet, child: isChild() });
     $("mc").onclick = () => openSheet(`<h3>自分の色</h3>${colorPick("mc2", m.color)}<p class="err" id="ce"></p><div class="btns"><button class="sub" id="cx">やめる</button><button class="main" id="cok">決める</button></div>`, () => {
       $("cx").onclick = () => closeSheet();
       $("cok").onclick = async () => {

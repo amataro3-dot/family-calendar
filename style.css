@@ -202,3 +202,18 @@ label.time input{width:auto;display:block}
 .mcal .today b{background:var(--ac);color:#fff;font-weight:700}
 .mcal .sel{outline:2px solid var(--ac);outline-offset:-2px}
 body.tagmode .toast{bottom:auto;top:calc(64px + env(safe-area-inset-top))}
+/* ❓ 使い方(v=16〜) */
+.hsearch{position:sticky;top:-16px;background:var(--bg);margin:0 -16px;padding:8px 16px;z-index:1}
+.hsearch input{border-radius:22px;padding:10px 16px}
+.help .hg{margin:10px 0 4px}
+.help .hg[hidden],.help .hq[hidden]{display:none}
+.help h4{margin:14px 0 6px;font-size:14px;color:var(--sub);font-weight:600}
+.hq{background:var(--card);border-radius:12px;margin:6px 0;box-shadow:0 1px 3px #0001}
+.hq summary{list-style:none;padding:12px 36px 12px 14px;font-size:15px;cursor:pointer;position:relative}
+.hq summary::-webkit-details-marker{display:none}
+.hq summary::before{content:"Q";color:var(--ac);font-weight:700;margin-right:8px}
+.hq summary::after{content:"›";position:absolute;right:14px;top:50%;transform:translateY(-50%);color:var(--sub);font-size:20px;transition:transform .15s}
+.hq[open] summary::after{transform:translateY(-50%) rotate(90deg)}
+.hq[open] summary{font-weight:700}
+.ha{padding:0 14px 12px 34px;font-size:14px;line-height:1.7;color:var(--tx)}
+.sheet-in.tall{height:92vh}
