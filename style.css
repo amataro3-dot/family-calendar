@@ -180,6 +180,10 @@ label.time input{width:auto;display:block}
 .scr .tags{display:grid;grid-template-rows:repeat(2,auto);grid-auto-flow:column;grid-auto-columns:max-content;gap:6px;overflow-x:auto;margin:10px -4px 10px 0;padding:0 2px 2px;scrollbar-width:none;-webkit-overflow-scrolling:touch;flex:none}
 .scr .tags::-webkit-scrollbar{display:none}
 .tag.on{background:#fff;background:color-mix(in srgb,var(--tc) 22%,#fff);border:2px solid var(--tc);font-weight:700;box-shadow:0 2px 6px #0002}
+/* タグを長押しでずらす(v=19〜) */
+.scr .tags{position:relative;padding:3px 2px;margin-top:7px;margin-bottom:9px}   /* ずらすタグが切れないように、上下に少しすき間(見た目の位置は同じ) */
+.scr .tags .tag{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.tag.lift{position:relative;z-index:6;box-shadow:0 8px 20px #0003;opacity:.95}
 .day{min-height:calc(100vh - 110px);min-height:calc(100dvh - 110px);padding-bottom:calc(var(--mw) * .8 + 40px)}
 .day h2{margin:4px 6px 8px}
 .evs li{grid-template-columns:auto 3.6em auto minmax(0,1fr);align-items:center}

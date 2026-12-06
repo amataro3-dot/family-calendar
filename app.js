@@ -22,16 +22,18 @@
    - v=16〜: メニューに「❓ 使い方」(help.js。Q&A と検索。子どもには見せる相手の項目を出さない)
    - v=17〜: マスにみんなの予定の名前(前に書いた人の〇)。家族の〇だけの表示はやめた。入りきらないときは「+数」
    - 直す・消すは、書いた本人だけ。ホストは「家族の設定」で家族を用意する・パスワードをリセット・外す */
-import * as F from "./fb.js?v=18";
-import * as I from "./iphone.js?v=18";
-import { holidayName } from "./holidays.js?v=18";
-import { showHelp } from "./help.js?v=18";
+import * as F from "./fb.js?v=19";
+import * as I from "./iphone.js?v=19";
+import { holidayName } from "./holidays.js?v=19";
+import { showHelp } from "./help.js?v=19";
 
 const COLORS = ["#e8664a", "#3b82c4", "#3a9d6a", "#d4a017", "#9b59b6", "#e05a9a", "#16a3a3", "#7a8a99"];
 /* 予定の色(v=13〜。自分の画面だけ)。"" = 自分の色。家族の色(COLORS)とはべつの並び。ルール(firestore.rules)と同じ */
 const EVC = [["", "自分の色"], ["red", "赤", "#e53935"], ["orange", "オレンジ", "#f57c00"], ["yellow", "黄", "#f2c200"], ["lime", "黄緑", "#7cb342"],
   ["sky", "水色", "#29a8e0"], ["purple", "紫", "#8e44ad"], ["pink", "ピンク", "#e84a8a"], ["brown", "茶", "#795548"], ["black", "黒", "#333333"]];
 const evHex = k => (EVC.find(c => c[0] === k && k) || [])[2] || "";
+/* 自分のタグの予定なら、そのタグの順番。ちがえば大きな数(v=19〜) */
+const tagRank = e => { if (!S.me || e.author !== S.me.mid) return 1e9; const i = (S.tags || []).findIndex(t => t.name === e.title); return i < 0 ? 1e9 : i; };
 const WD = ["日", "月", "火", "水", "木", "金", "土"];
 const VIS = { all: "家族みんな", adults: "大人だけ", self: "自分だけ", pick: "えらぶ" };
 const ROLE = { host: "ホスト", adult: "大人", child: "子ども" };
@@ -279,10 +281,11 @@ F.watchAuth(user => {
 
 /* ---------- カレンダー ---------- */
 function eventsOn(day) {
+  // v=19〜: 自分の予定で名前がタグと同じものは、タグの順でいちばん上(家族の予定は時間順のまま)
   // 何日もつづく予定の2日目から(時間が決まっていない)は、終日の予定と同じに並べる
   const whole = e => e.allDay || (!!e.endDate && day > e.date);
   return S.events.filter(e => occursOn(e, day)).sort((a, b) =>
-    (whole(b) - whole(a)) || (whole(a) ? 0 : (a.start || "").localeCompare(b.start || "")) || (a.title || "").localeCompare(b.title || ""));
+    (tagRank(a) - tagRank(b)) || (whole(b) - whole(a)) || (whole(a) ? 0 : (a.start || "").localeCompare(b.start || "")) || (a.title || "").localeCompare(b.title || ""));
 }
 
 /* ---------- 何日もつづく予定・くり返す予定(v=9〜) ---------- */
@@ -402,6 +405,7 @@ const dayCls = (d, mo, k, today) => [d.getMonth() !== mo && "out", k === today &
 
 function render() {
   if (!S.me || !S.fam) return;
+  if (S.drag) { S.dirty = true; return; }   // タグをずらしているあいだは、あとで描きなおす
   const m = S.month, y = m.getFullYear(), mo = m.getMonth();
   const today = ymd(new Date());
   const tm = tagModeTag();
@@ -461,7 +465,7 @@ ${miniCal()}
   };
   document.querySelectorAll(".evs li").forEach(li => li.onclick = () => {
     const ev = S.events.find(x => x.id === li.dataset.id); if (!ev) return;
-    ev.author !== S.me.mid ? showEvent(ev) : RP[ev.repeat] ? repeatMenu(ev, S.sel) : editEvent(ev);
+    ev.author === S.me.mid && RP[ev.repeat] ? repeatMenu(ev, S.sel) : showEvent(ev);   // v=19〜 自分の予定も、まず見る画面
   });
   $("add").onclick = () => editEvent(null);
   $("addday").onclick = () => editEvent(null);
@@ -469,7 +473,8 @@ ${miniCal()}
   $("who").onclick = showMenu;
   $("tagset").onclick = showTags;
   if (tm) $("tagend").onclick = () => { endTagMode(); render(); };
-  document.querySelectorAll("[data-tag]").forEach(b => b.onclick = () => tagTap(+b.dataset.tag));
+  document.querySelectorAll("[data-tag]").forEach(b => b.onclick = () => { if (Date.now() - (S.noTap || 0) < 500) return; tagTap(+b.dataset.tag); });
+  wireTagDrag();
   swipe($("grid"), goMonth);
   miniWire(goMonth);
   watchGrid();
@@ -542,6 +547,87 @@ function miniWire(go) {
   swipe($("mcal"), go);
 }
 
+/* ---------- タグの並びを長押しでずらす(v=19〜。カレンダーの下のタグだけ) ----------
+   0.5秒長押し → ふるえて(Android)指についてくる → ほかのタグがよける → はなした所に入る(自分のタグの並びを保存)
+   長押しの前に指が動いたら、ふつうの横スクロール。長押しして動かさずにはなしたら、何もしない */
+const LONG_PRESS = 500;
+const tagOrder = () => [...$("tags").querySelectorAll("[data-tag]")].map(b => +b.dataset.tag);
+function wireTagDrag() {
+  const box = $("tags"); if (!box) return;
+  box.oncontextmenu = e => { if (e.target.closest("[data-tag]")) e.preventDefault(); };
+  let wait = null;   // 長押しを待っているあいだ { timer, x, y }
+  box.addEventListener("touchstart", e => {
+    const b = e.target.closest("[data-tag]");
+    if (!b || e.touches.length > 1 || S.drag) return;
+    const t = e.touches[0];
+    wait = { x: t.clientX, y: t.clientY, timer: setTimeout(() => { wait = null; dragStart(b, t.clientX, t.clientY); }, LONG_PRESS) };
+  }, { passive: true });
+  box.addEventListener("touchmove", e => {
+    const t = e.touches[0];
+    if (S.drag) { e.preventDefault(); dragMove(t.clientX, t.clientY); return; }
+    if (wait && Math.hypot(t.clientX - wait.x, t.clientY - wait.y) > 8) { clearTimeout(wait.timer); wait = null; }   // ふつうのスクロール
+  }, { passive: false });
+  const end = () => { if (wait) { clearTimeout(wait.timer); wait = null; } if (S.drag) dragEnd(); };
+  box.addEventListener("touchend", end);
+  box.addEventListener("touchcancel", end);
+}
+function dragStart(el, x, y) {
+  const r = el.getBoundingClientRect();
+  S.drag = { el, box: $("tags"), ox: x - r.left, oy: y - r.top, x, y, from: tagOrder(), raf: 0 };
+  try { navigator.vibrate?.(30); } catch (_) {}
+  el.classList.add("lift");
+  dragPlace();
+  const loop = () => {   // はしに持っていくと、自動で横にスクロール
+    const d = S.drag; if (!d) return;
+    const br = d.box.getBoundingClientRect(), edge = 40;
+    const v = d.x < br.left + edge ? -6 : d.x > br.right - edge ? 6 : 0;
+    if (v) { const s = d.box.scrollLeft; d.box.scrollLeft += v; if (d.box.scrollLeft !== s) { dragHit(); dragPlace(); } }
+    d.raf = requestAnimationFrame(loop);
+  };
+  S.drag.raf = requestAnimationFrame(loop);
+}
+function dragMove(x, y) { const d = S.drag; d.x = x; d.y = y; dragHit(); dragPlace(); }
+/* 指の下のタグを見つけて、そこへ入れる(よける動きつき)。位置はずらす前の場所(offset)で見る */
+function dragHit() {
+  const d = S.drag, br = d.box.getBoundingClientRect();
+  const others = [...d.box.querySelectorAll("[data-tag]")].filter(b => b !== d.el);
+  const hit = others.find(b => {
+    const l = br.left + b.offsetLeft - d.box.scrollLeft, t = br.top + b.offsetTop;
+    return d.x >= l && d.x <= l + b.offsetWidth && d.y >= t && d.y <= t + b.offsetHeight;
+  });
+  if (!hit) return;
+  const all = [...d.box.querySelectorAll("[data-tag]")];
+  const after = all.indexOf(hit) > all.indexOf(d.el);
+  const before = new Map(others.map(b => [b, b.getBoundingClientRect()]));
+  if (after) hit.after(d.el); else hit.before(d.el);
+  others.forEach(b => {
+    const a = before.get(b), n = b.getBoundingClientRect(), dx = a.left - n.left, dy = a.top - n.top;
+    if (!dx && !dy) return;
+    b.style.transition = "none"; b.style.transform = `translate(${dx}px,${dy}px)`;
+    b.offsetWidth;   // いったん前の場所に置いてから、するっと動かす
+    b.style.transition = "transform .18s"; b.style.transform = "";
+  });
+}
+function dragPlace() {
+  const d = S.drag; d.el.style.transform = "";
+  const n = d.el.getBoundingClientRect(), br = d.box.getBoundingClientRect();
+  const top = Math.min(Math.max(d.y - d.oy, br.top + 1), br.bottom - n.height - 1);   // 上下はタグの欄の中だけ(切れないように)
+  d.el.style.transform = `translate(${d.x - d.ox - n.left}px,${top - n.top}px) scale(1.04)`;
+}
+function dragEnd() {
+  const d = S.drag; cancelAnimationFrame(d.raf);
+  const order = tagOrder();
+  d.el.classList.remove("lift"); d.el.style.transform = "";
+  S.drag = null; S.noTap = Date.now();
+  const changed = order.join() !== d.from.join();
+  if (changed) {
+    const list = order.map(i => S.tags[i]);
+    S.tags = list;
+    F.saveTags(S.me.mid, list).catch(() => toast("並びを保存できませんでした"));
+  }
+  if (changed || S.dirty) { S.dirty = false; render(); }
+}
+
 /* ---------- タグを先に押して、日にちに入れる(v=15〜) ---------- */
 const tagModeTag = () => S.tagMode && S.tags.find(t => t.id === S.tagMode.id);
 function endTagMode() { S.tagMode = null; }
@@ -571,15 +657,25 @@ async function tagDay(k) {
   finally { md.busy.delete(k); }
 }
 
-/* ---------- 予定を見る(ほかの人の予定)。v=15〜 通知の欄はなし(家族の予定には通知を送らない) ---------- */
+/* ---------- 予定を見る。v=15〜 通知の欄はなし(家族の予定には通知を送らない)
+   v=19〜 自分の予定も、まずここ(メモを読むだけで直す画面にならないように)。自分のなら「直す」「消す」 ---------- */
 function showEvent(e) {
+  const mine = e.author === S.me.mid;
   openSheet(`<h3>${ini(e.author, "big", evColor(e))}${esc(e.title)}</h3>
 <p class="meta">${esc(whenText(e))}</p>
 ${e.memo ? `<p class="memo">${esc(e.memo)}</p>` : ""}
 <p class="meta">書いた人: ${esc(nameOf(e.author))}${isChild() ? "" : `<br>見える人: ${esc(e.vis === "all" ? "家族みんな" : visLabel(e).replace(/^👀 /, ""))}`}</p>
-<p class="small">予定を直せるのは、書いた人だけです。</p>
-<div class="btns"><button class="sub" id="x">閉じる</button></div>`, () => {
+${mine ? `<div class="btns"><button class="sub" id="x">閉じる</button><button class="del" id="xd">消す</button><button class="main" id="xe">直す</button></div>
+<p class="err" id="xr"></p>`
+  : `<p class="small">予定を直せるのは、書いた人だけです。</p>
+<div class="btns"><button class="sub" id="x">閉じる</button></div>`}`, () => {
     $("x").onclick = () => closeSheet();
+    if (!mine) return;
+    $("xe").onclick = () => editEvent(e);
+    $("xd").onclick = async () => {
+      if (!confirm("この予定を消しますか？")) return;
+      try { await F.removeEvent(e.id, e); closeSheet(); toast("消しました"); } catch (x) { $("xr").textContent = errMsg(x); }
+    };
   });
 }
 
