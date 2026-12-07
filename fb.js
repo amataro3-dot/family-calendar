@@ -226,6 +226,16 @@ export async function removeEvent(id, full) {
   await b.commit();
 }
 
+/* 見る人だけを直す(v=20〜。syncViewers から)。list = [[予定のid, viewers], ...]。
+   家族への通知(feed)は書かない。ルールで1回に読める数をこえないよう 8件ずつ */
+export async function fixViewers(list) {
+  for (let i = 0; i < list.length; i += 8) {
+    const b = writeBatch(db);
+    for (const [id, viewers] of list.slice(i, i + 8)) b.update(doc(db, "events", id), { viewers, updatedAt: serverTimestamp() });
+    await b.commit();
+  }
+}
+
 /* ---------- タグ(v=6〜。一人ひとり別々。tags/{mid} = { list: [{ id, name, allDay, start, end, vis, picks }] }。本人だけ読み書き) ---------- */
 export function watchTags(mid, cb) {
   return onSnapshot(doc(db, "tags", mid), s => cb(s.exists() ? (s.data().list || []) : []), () => cb([]));

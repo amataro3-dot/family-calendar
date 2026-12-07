@@ -15,6 +15,8 @@
      v=14〜: 色は自分の「〇」に出す(月のカレンダーは色ごとに〇を分ける、一覧の〇も予定の色)。一覧の左の線は人の色にもどした
    - 通知(v=11〜): 予定の前(見る人が一人ずつ、予定ごとに何分前かをえらぶ)・毎朝のまとめ・家族が予定を足した/変えた/消したとき。
      送るのは Cloudflare Worker family-notify(5分おき)。スマホごとに「🔔 通知」でオンにする。iPhone はホーム画面に追加したときだけ
+   - 見る人を今の家族にそろえる(v=20〜): アプリを開いたとき、自分が書いた「家族みんな」「大人だけ」の予定の viewers を、
+     いまの家族(大人)にそろえる(あとから足した人に見える・外した人は消す)。通知(feed)は書かない。syncViewers
    - 子どもの画面には、大人/子ども・見せる相手のしくみを一切出さない(欄・説明・見える人・しるし)
    - v=15〜: カレンダー+タグでちょうど1画面。マスに予定の名前(v=17〜 みんなの予定、前に書いた人の〇)。タグを先に押して日にちを押すと入る。
      日にちを押すと下の画面(タグ → 日にち → 予定の一覧)へ。下の画面では左下に小さいカレンダー、右下に ▲ と ＋。
@@ -22,10 +24,10 @@
    - v=16〜: メニューに「❓ 使い方」(help.js。Q&A と検索。子どもには見せる相手の項目を出さない)
    - v=17〜: マスにみんなの予定の名前(前に書いた人の〇)。家族の〇だけの表示はやめた。入りきらないときは「+数」
    - 直す・消すは、書いた本人だけ。ホストは「家族の設定」で家族を用意する・パスワードをリセット・外す */
-import * as F from "./fb.js?v=19";
-import * as I from "./iphone.js?v=19";
-import { holidayName } from "./holidays.js?v=19";
-import { showHelp } from "./help.js?v=19";
+import * as F from "./fb.js?v=20";
+import * as I from "./iphone.js?v=20";
+import { holidayName } from "./holidays.js?v=20";
+import { showHelp } from "./help.js?v=20";
 
 const COLORS = ["#e8664a", "#3b82c4", "#3a9d6a", "#d4a017", "#9b59b6", "#e05a9a", "#16a3a3", "#7a8a99"];
 /* 予定の色(v=13〜。自分の画面だけ)。"" = 自分の色。家族の色(COLORS)とはべつの並び。ルール(firestore.rules)と同じ */
@@ -228,7 +230,7 @@ async function start(user) {
   S.me = { uid: user.uid, mid: me.mid };
   S.tagMode = null;
   let upgraded = false;
-  S.fam = null; S.events = [];
+  S.fam = null; S.events = []; S.evReady = false; S.syncBusy = false; S.syncStop = false;
   const onErr = e => { console.warn(e); toast(errMsg(e)); };
   S.stop.push(F.watchFamily(f => {
     S.fam = f;
@@ -236,12 +238,13 @@ async function start(user) {
     // v=3 までに作ったホストは、いまの形にそろえる(1回だけ)
     if (f && !upgraded && isHost()) { upgraded = true; F.upgradeHost(S.me.mid, f.members[S.me.mid]).catch(e => console.warn(e)); }
     render();
+    syncViewers();
   }, e => {
     // 外された・パスワードを作り直された(前のアカウント)ときは、読めなくなるのでログアウト
     if (/permission/.test(e?.code || "")) { F.logout().then(() => showLogin("ログインし直してください")); return; }
     onErr(e);
   }));
-  S.stop.push(F.watchEvents(S.me.mid, list => { S.events = list; render(); }, onErr));
+  S.stop.push(F.watchEvents(S.me.mid, list => { S.events = list; S.evReady = true; render(); syncViewers(); }, onErr));
   S.stop.push(F.watchOpen(list => { S.open = new Set(list.map(o => o.mid)); }));
   S.stop.push(F.watchTags(S.me.mid, list => { S.tags = list; render(); }));
   S.stop.push(F.watchIcal(S.me.mid, d => { S.ical = d; }));
@@ -354,6 +357,34 @@ function viewersFor(vis, picks) {
   else if (vis === "self") v = [S.me.mid];
   else v = [S.me.mid, ...(picks || []).filter(id => mem(id))];
   return [...new Set([S.me.mid, ...v])];
+}
+/* 見る人を今の家族にそろえる(v=20〜)
+   「家族みんな」は書いたときの家族、「大人だけ」は書いたときの大人を viewers に入れている。
+   そのため、あとから足した人には前の予定が見えなかった。アプリを開いたとき(家族が変わったときも)、
+   自分が書いた「家族みんな」「大人だけ」の予定を、いまの家族(大人)にそろえる。外した人は消す。
+   直せるのは書いた本人だけ(ルール)なので、それぞれが自分の予定を直す。家族への通知(feed)は書かない */
+function viewersNow(e) {
+  if (e.vis !== "all" && e.vis !== "adults") return null;
+  const all = Object.keys(members());
+  const v = e.vis === "all" ? all : all.filter(id => isAdult(mem(id).role));
+  return [...new Set([S.me.mid, ...v])];
+}
+async function syncViewers() {
+  if (!S.me || !S.fam || !S.evReady || S.syncBusy || S.syncStop) return;
+  if (!mem(S.me.mid)) return;
+  const fix = [];
+  for (const e of S.events) {
+    if (e.author !== S.me.mid) continue;
+    const want = viewersNow(e); if (!want) continue;
+    const have = new Set(e.viewers || []);
+    if (want.length === have.size && want.every(id => have.has(id))) continue;
+    fix.push([e.id, want]);
+  }
+  if (!fix.length) return;
+  S.syncBusy = true;
+  try { await F.fixViewers(fix); }
+  catch (e) { console.warn("見る人をそろえられませんでした", e); S.syncStop = true; }   // 失敗したら、この回はもうしない(くり返さない)
+  finally { S.syncBusy = false; }
 }
 /* 時間。day をつけると、何日もつづく予定は「10:00〜」「つづき」「〜15:00」 */
 function timeLabel(e, day) {
